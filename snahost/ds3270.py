@@ -1,0 +1,171 @@
+"""Just enough of the 3270 data stream: build outbound screens, parse
+inbound AID/cursor/field data, and render a stream to text for logs/tests.
+EBCDIC is code page 037 (US/Canada)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
+
+EBCDIC = "cp037"
+
+# SNA (not channel) command codes
+CMD_WRITE = 0xF1
+CMD_ERASE_WRITE = 0xF5
+CMD_ERASE_WRITE_ALT = 0x7E
+CMD_EAU = 0x6F
+
+# Orders
+SF, SBA, IC, PT, RA, EUA = 0x1D, 0x11, 0x13, 0x05, 0x3C, 0x12
+
+WCC_RESET_KBD_MDT = 0xC3   # reset, keyboard restore, reset MDT
+
+# Field attribute bits (before graphic encoding)
+A_PROT = 0x20
+A_NUM = 0x10
+A_HIGH = 0x08
+A_NODISP = 0x0C
+A_MDT = 0x01
+
+AID_NAMES = {0x7D: "ENTER", 0x6D: "CLEAR", 0x6C: "PA1", 0x6E: "PA2",
+             0x6B: "PA3", 0x60: "NOAID", 0x7E: "PF13?",
+             0xF1: "PF1", 0xF2: "PF2", 0xF3: "PF3", 0xF4: "PF4", 0xF5: "PF5",
+             0xF6: "PF6", 0xF7: "PF7", 0xF8: "PF8", 0xF9: "PF9",
+             0x7A: "PF10", 0x7B: "PF11", 0x7C: "PF12"}
+SHORT_READ_AIDS = {0x6D, 0x6C, 0x6E, 0x6B}
+
+# 6-bit value -> graphic byte, used for 12-bit addresses and attributes
+_CODES = bytes.fromhex(
+    "40C1C2C3C4C5C6C7C8C94A4B4C4D4E4F"
+    "50D1D2D3D4D5D6D7D8D95A5B5C5D5E5F"
+    "6061E2E3E4E5E6E7E8E96A6B6C6D6E6F"
+    "F0F1F2F3F4F5F6F7F8F97A7B7C7D7E7F")
+
+
+def enc_addr(a: int) -> bytes:
+    return bytes([_CODES[(a >> 6) & 0x3F], _CODES[a & 0x3F]])
+
+
+def dec_addr(b: bytes) -> int:
+    if b[0] & 0xC0 == 0:                     # 14-bit binary
+        return ((b[0] & 0x3F) << 8) | b[1]
+    return ((b[0] & 0x3F) << 6) | (b[1] & 0x3F)
+
+
+def enc_attr(attr: int) -> int:
+    return _CODES[attr & 0x3F]
+
+
+class Screen:
+    """Builds an Erase/Write data stream."""
+
+    def __init__(self, rows: int = 24, cols: int = 80,
+                 wcc: int = WCC_RESET_KBD_MDT):
+        self.rows, self.cols = rows, cols
+        self.out = bytearray([CMD_ERASE_WRITE, wcc])
+        self.cursor: Optional[int] = None
+
+    def addr(self, row: int, col: int) -> int:
+        return row * self.cols + col
+
+    def field(self, row: int, col: int, attr: int, text: str = "") -> "Screen":
+        """Attribute byte at (row, col); text starts at col+1."""
+        self.out += bytes([SBA]) + enc_addr(self.addr(row, col))
+        self.out += bytes([SF, enc_attr(attr)])
+        if text:
+            self.out += text.encode(EBCDIC, "replace")
+        return self
+
+    def text(self, row: int, col: int, s: str, high: bool = False) -> "Screen":
+        return self.field(row, col, A_PROT | (A_HIGH if high else 0), s)
+
+    def input(self, row: int, col: int, length: int,
+              hidden: bool = False, cursor: bool = True) -> "Screen":
+        self.field(row, col, A_NODISP if hidden else 0)
+        if cursor:
+            self.cursor = self.addr(row, col + 1)
+        end = self.addr(row, col + 1 + length)
+        self.out += bytes([SBA]) + enc_addr(end) + bytes([SF, enc_attr(A_PROT)])
+        return self
+
+    def encode(self) -> bytes:
+        out = bytearray(self.out)
+        if self.cursor is not None:
+            out += bytes([SBA]) + enc_addr(self.cursor) + bytes([IC])
+        return bytes(out)
+
+
+@dataclass
+class Inbound:
+    aid: int
+    cursor: Optional[int] = None
+    fields: List[Tuple[int, str]] = field(default_factory=list)
+
+    @property
+    def aid_name(self) -> str:
+        return AID_NAMES.get(self.aid, "AID %02X" % self.aid)
+
+    def text(self) -> str:
+        return " ".join(t for _, t in self.fields).strip()
+
+
+def parse_inbound(data: bytes) -> Inbound:
+    if not data:
+        return Inbound(aid=0x60)
+    inb = Inbound(aid=data[0])
+    if inb.aid in SHORT_READ_AIDS or len(data) < 3:
+        return inb
+    inb.cursor = dec_addr(data[1:3])
+    i = 3
+    while i < len(data):
+        if data[i] == SBA and i + 2 < len(data):
+            a = dec_addr(data[i + 1:i + 3])
+            j = i + 3
+            while j < len(data) and data[j] != SBA:
+                j += 1
+            raw = bytes(b for b in data[i + 3:j] if b >= 0x40)
+            inb.fields.append((a, raw.decode(EBCDIC, "replace").rstrip()))
+            i = j
+        else:                                   # unformatted screen input
+            raw = bytes(b for b in data[i:] if b >= 0x40)
+            inb.fields.append((-1, raw.decode(EBCDIC, "replace").rstrip()))
+            break
+    return inb
+
+
+def render(stream: bytes, rows: int = 24, cols: int = 80) -> str:
+    """Interpret an outbound Write/Erase-Write onto a blank buffer."""
+    size = rows * cols
+    buf = [" "] * size
+    if not stream:
+        return ""
+    i = 2 if stream[0] in (CMD_WRITE, CMD_ERASE_WRITE,
+                           CMD_ERASE_WRITE_ALT) else 0
+    pos = 0
+    while i < len(stream):
+        b = stream[i]
+        if b == SBA:
+            pos = dec_addr(stream[i + 1:i + 3]) % size
+            i += 3
+        elif b == SF:
+            buf[pos] = " "
+            pos = (pos + 1) % size
+            i += 2
+        elif b == IC or b == PT:
+            i += 1
+        elif b == RA:
+            stop = dec_addr(stream[i + 1:i + 3]) % size
+            ch = bytes([stream[i + 3]]).decode(EBCDIC, "replace")
+            while pos != stop:
+                buf[pos] = ch if stream[i + 3] >= 0x40 else " "
+                pos = (pos + 1) % size
+            i += 4
+        elif b == EUA:
+            i += 3
+        else:
+            buf[pos] = bytes([b]).decode(EBCDIC, "replace") if b >= 0x40 else " "
+            pos = (pos + 1) % size
+            i += 1
+    lines = ["".join(buf[r * cols:(r + 1) * cols]).rstrip() for r in range(rows)]
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines)

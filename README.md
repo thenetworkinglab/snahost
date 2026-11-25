@@ -1,0 +1,238 @@
+# snahost — a fake SNA host over Ethernet (802.2 LLC2)
+
+A small stand-in for an SNA host: the role of an OS/2 SNA gateway plus
+VTAM, and a 3270 application behind them. It's written in plain Python 3.9
+using only the standard library. It talks native SNA over raw Ethernet
+frames, with no TCP/IP, no DLSw and no tunnelling.
+
+**Status:** a complete session works with OS/2 1.3 Extended Edition
+Communications Manager 3270 emulation on an IBM PS/2 Model 70: XID3
+negotiation, LLC2, ACTPU/ACTLU, a USS logon, BIND/SDT, 3270 screens in
+both directions, and logoff. See [CHANGELOG.md](CHANGELOG.md) for versions.
+
+```
+ PS/2 Model 70 (OS/2 1.3 EE)                       Mac (snahost)
+ ───────────────────────────                       ─────────────
+ 3270 session A, LU 02     <── LU-LU session ───>  application "SNAHOST" (PLU)
+ CM SNA services (T2.1)    <── SSCP-PU / SSCP-LU ─>  fake gateway / SSCP
+ ETHERDD + LANDD (802.2)   <── LLC2, SAP 04 <-> 04 ─>  llc.LinkStation
+ MACWD (NDIS)              <── DIX 80D5 frames ───>  /dev/bpf on a wired port
+```
+
+## Packet flow
+
+Every arrow is one frame on the wire, all on a single LLC2 link. The
+"gateway" and "application" columns are both snahost: they share the
+PS/2's link and are told apart by the FID2 addresses in each PIU
+(SSCP = `00`, application = `01`, LU = `02`).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant PC as PS/2 Model 70<br/>OS/2 EE CM (T2.1 node, LU 02)
+    participant GW as snahost link + SSCP<br/>(the "gateway")
+    participant APP as SNAHOST application<br/>(PLU)
+
+    Note over PC,GW: 802.2 type 1 (connectionless)
+    PC->>GW: TEST cmd to SAP 00
+    GW-->>PC: TEST rsp
+    PC->>GW: XID cmd (null)
+    GW-->>PC: XID rsp (null), which invites the PC's XID3
+    PC->>GW: XID3 cmd: pre-negotiation, role negotiable, CP PS2M70, rw 1
+    GW-->>PC: XID3 rsp: negotiation proceeding, higher node ID
+    PC->>GW: XID3 cmd: role secondary
+    GW-->>PC: XID3 rsp: role primary
+    Note over PC,GW: 802.2 type 2 (LLC2): the primary brings the link up at once
+    GW->>PC: SABME
+    PC-->>GW: UA
+    Note over PC,GW: SSCP sessions (expedited flow)
+    GW->>PC: ACTPU (00 to 00)
+    PC-->>GW: +RSP ACTPU
+    GW->>PC: ACTLU (00 to 02)
+    PC-->>GW: +RSP ACTLU, CV X'0C' = SLU enabled
+    opt with --uss
+        GW->>PC: USS logon message, plain EBCDIC text
+        PC->>GW: LOGON APPLID(SNAHOST)
+    end
+    Note over PC,APP: LU-LU session (01 to 02)
+    APP->>PC: BIND (LU type 2, 24x80, non-negotiable)
+    PC-->>APP: +RSP BIND
+    APP->>PC: SDT
+    PC-->>APP: +RSP SDT
+    APP->>PC: Erase/Write SNAHOST screen (RU chain, Begin Bracket + Change Direction)
+    PC->>APP: ENTER + "TIME" (Change Direction)
+    APP->>PC: Erase/Write with the answer
+    PC->>APP: PF3
+    APP->>PC: UNBIND
+    PC-->>APP: +RSP UNBIND
+    Note over PC,GW: back to the SSCP: USS message again with --uss.<br/>Ctrl-C on the host: DACTLU, DACTPU, then DISC
+```
+
+## Session states
+
+How snahost moves through a connection, in the style of a TCP state
+diagram. Each transition is labelled with the event that triggers it and,
+after the slash, what snahost does.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Listening
+    state "Listening" as Listening
+    state "XID exchange" as XID
+    state "Link setup (SABME sent)" as Setup
+    state "LLC2 link up" as LinkUp
+    state "SSCP-PU active" as PU
+    state "LU disabled" as LUoff
+    state "SSCP-LU active" as LU
+    state "BIND sent" as Bind
+    state "SDT sent" as SDT
+    state "Data traffic" as Data
+
+    Listening --> XID: TEST, null XID / answer both
+    XID --> XID: XID3 negotiating / XID3 reply
+    XID --> Setup: peer says secondary / SABME
+    XID --> LinkUp: peer SABME / UA
+    Setup --> LinkUp: UA / ACTPU
+    Setup --> Listening: DM or no UA
+    LinkUp --> PU: +RSP ACTPU / ACTLU
+    PU --> LU: +RSP ACTLU, SLU enabled
+    PU --> LUoff: +RSP ACTLU, SLU disabled
+    LUoff --> LU: NOTIFY enabled, or re-ACTLU
+    LU --> Bind: auto-BIND, or LOGON with --uss
+    Bind --> LU: -RSP BIND
+    Bind --> SDT: +RSP BIND / SDT
+    SDT --> Data: +RSP SDT / first screen
+    Data --> Data: 3270 input / screen
+    Data --> LU: PF3, LOGOFF, UNBIND
+    LinkUp --> Listening: DISC, DM, T1 retries exhausted
+    Data --> Listening: link lost
+```
+
+## Running it
+
+Run the self-test. It uses a simulated PS/2 that replays frames recorded
+from real OS/2 1.3 EE, and needs no hardware or root:
+
+```bash
+python3 -m unittest discover -v -s tests
+```
+
+Find the wired Ethernet port. Wi-Fi will not carry 802.2 frames reliably,
+and the host's made-up MAC address can't be used on Wi-Fi at all.
+
+```bash
+networksetup -listallhardwareports
+```
+
+Start the host. Root is needed for `/dev/bpf`. Pass the destination address
+exactly as typed into Communications Manager:
+
+```bash
+sudo python3 -m snahost -i en5 --cm-address 4000ECA20080 --uss -v --log snahost.log
+```
+
+`--cm-address` answers on every way CM might convert the address it was
+given (as entered, bits reversed per byte, bits reversed per half-byte)
+and logs `*** ... is talking to ... ***` for the one it actually uses.
+OS/2 1.3 EE reverses per byte, so `4000ECA20080` arrives at
+`02:00:37:45:00:01`. `--mac` sets one explicit address instead.
+
+Other options:
+- `--uss` shows a VTAM-style logon message; without it, the terminal is
+  bound to SNAHOST straight away.
+- `-v` adds an SNA trace, and `-vv` adds every LLC frame.
+- `--sniff` logs every 802.2 frame on the wire.
+- `--screens` prints each screen as text.
+- `--version` prints the version.
+- Ctrl-C shuts down cleanly: UNBIND, DACTLU, DACTPU, then DISC.
+
+## OS/2 1.3 EE setup
+
+1. **Adapter and protocol.** The stack is `PROTMAN` + an NDIS MAC driver
+   (`MACWD` for an SMC/WD 8003E/A) + `ETHERDD` (ETHERAND) + `LANDD`
+   (802.2), tied together by `RUN=…\NETBIND.EXE`. All of it, including
+   `PROTOCOL.INI`, lives in `\CMLIB`. In `PROTOCOL.INI`, the
+   `[ETHERAND]` block's `Bindings=` must name the adapter's section, and
+   the WD driver's RAM address is a segment (`0xDC00` = `DC000h`).
+2. **3270 profile.** In OS/2 1.3 EE, 3270 over Ethernet exists only as
+   **"ETHERAND Network via gateway 3270"**; direct LAN 3270 is
+   Token-Ring only. Set:
+   - **Destination address:** in Token-Ring form, e.g. `4000ECA20080`.
+   - **Session A:** LU local address `02`, the snahost default
+     (`--lu 2,3` adds more).
+3. **Start Communications Manager** with that configuration. In the 3270
+   window, Enter is right Ctrl, Reset is left Ctrl, and PF1–12 are F1–12.
+
+## What real OS/2 1.3 EE Communications Manager needed
+
+Learned on the first night with a PS/2 Model 70, in this order:
+
+1. **Address:** CM reverses the bits of each **byte** of the destination
+   address. (The help screen's example, which seems to reverse each
+   half-byte, is misleading.)
+2. **Framing:** DIX type `80D5`, a big-endian 2-byte length, a `00` pad
+   byte, then LLC. EE 1.3 has no 802.3 option.
+3. **Adapter binding:** a basic configuration can bind `[ETHERAND]` to the
+   wrong adapter and give the wrong RAM address. CM then says "LAN adapter
+   00 not installed".
+4. **CM is a type 2.1 node, and the XID exchange decides everything.**
+   - Answer its null XID with a null XID, and its XID3 with an XID3.
+   - Win the role negotiation with a higher node ID, declare yourself
+     primary, and send SABME **immediately**. CM retries for only
+     about 100 ms, then flags the role field with control vector X'22'
+     `001302`.
+   - If you answer with a format 0 XID instead, CM falls back to plain
+     type 2.0 behaviour: every LU reports "SLU capability disabled",
+     BINDs are refused with 800F, and the 3270 window shows `COMM 695`.
+5. **After a proper negotiation,** ACTLU comes back "enabled" and a
+   standard BIND (DAF' = LU, OAF' = `01`, ODAI = 0) is accepted.
+6. **SSCP-LU data is plain text:** CM displays it as plain characters, so
+   USS messages are EBCDIC text with each line padded to 80 columns. While
+   the SSCP owns the session, the status line shows `2B♀`.
+
+## Troubleshooting
+
+- **Nothing from the PS/2 in `--sniff` output:** check the cabling, the
+  adapter binding in `PROTOCOL.INI`, and that the destination address is
+  the Token-Ring form of the host's MAC.
+- **The 3270 status line:**
+  - `2B`: an SNA connection exists.
+  - The next symbol shows who owns the session: `♀` for the SSCP, blank
+    for nobody.
+  - `X -f`: the terminal has no session it can send on.
+  - `COMM 695` and `MACH 690`: no usable host session. In
+    `\CMLIB\ERROR.DAT` they appear as originator `3270EM`, subtypes `2B7`
+    and `2B2`.
+- **Communications Manager's own views:** *Subsystem Management* shows
+  each session (session A's SSCP-LU and LU-LU status) and each logical
+  link.
+- **Negative responses:** the log decodes their sense codes, for example
+  `800F` (invalid address combination), `8009` (LU not active), `0821`
+  (invalid session parameters).
+
+## Layout
+
+| File | What |
+|---|---|
+| `snahost/bpf.py` | raw Ethernet on macOS through `/dev/bpf` ioctls |
+| `snahost/llc.py` | 802.3/80D5/802.2 frame codec, LLC2 link station (I/S/U frames, T1/Ti, REJ, go-back-N) |
+| `snahost/sna.py` | FID2 TH, RH, PIU, chaining/reassembly, BIND, XID0/XID3, control vectors, sense codes |
+| `snahost/ds3270.py` | 3270 data stream: screen builder, inbound parser, text renderer |
+| `snahost/host.py` | the host: XID negotiation, PU and LU session state machines |
+| `snahost/app.py` | the demo application (HELP, TIME, WHO, ECHO, CLEAR, LOGOFF) |
+| `tests/test_loopback.py` | a simulated PS/2 that exercises the whole stack |
+
+## Versioning
+
+Versions are calendar based, `YYYY.MM.DD-N`, where `N` counts the releases
+made that day. The current version is in `snahost/__init__.py`, and
+`--version` prints it.
+
+## Possible next steps
+
+- Add the PS/2 Model 55SX as a second PU, with both machines logged on at
+  once.
+- APPC (LU 6.2): CM is already a type 2.1 node, so peer sessions to a
+  host-side transaction program, or between the two PS/2s.
+- Port the host to a SPARCstation (SunOS `/dev/nit`, or Solaris DLPI in
+  place of BPF).

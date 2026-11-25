@@ -1,0 +1,55 @@
+# Changelog
+
+All notable changes to snahost are recorded here. Versions are calendar
+based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
+
+## 2026.11.25-1
+
+First release. snahost runs a complete native SNA session with OS/2 1.3
+Extended Edition Communications Manager 3270 emulation on an IBM PS/2
+Model 70, over Ethernet (802.2 LLC2), with no TCP/IP involved.
+
+### Added
+
+- **Raw Ethernet on macOS** through `/dev/bpf`, using only the standard
+  library (needs root).
+- **802.3 and DIX type 80D5 framing.** The 80D5 length byte order is
+  detected automatically, and replies use whatever framing the PC uses.
+- **IEEE 802.2 handling:** replies to TEST and XID, and an LLC2 link
+  station (SABME/UA, numbered I-frames, RR/RNR/REJ, T1 polling and
+  retransmission, inactivity polling, DISC/DM).
+- **XID3 negotiation as a type 2.1 node,** the way OS/2 EE expects an SNA
+  gateway to behave. The host answers the PC's null XID with a null XID
+  and its XID3 with an XID3, wins the link-station role with a higher
+  node ID, sends SABME as soon as the PC declares itself secondary, and
+  caps its send window at the PC's receive window. Format 0 replies are
+  available with `--xid`.
+- **SSCP behaviour:**
+  - ACTPU, then ACTLU for each configured LU.
+  - The LU's state is read from the ACTLU response (control vector
+    X'0C'), and the host waits for a NOTIFY if the LU reports disabled.
+  - Optionally, `--reactlu` repeats DACTLU and ACTLU while an LU stays
+    disabled.
+- **USS logon** (`--uss`): a plain-text logon message on the SSCP-LU
+  session, then `LOGON APPLID(...)` and INITSELF handling.
+- **LU-LU sessions:**
+  - The host sends a non-negotiable LU type 2 BIND (24x80, SNX32702
+    style), followed by SDT.
+  - The FID2 address used for the application can be set with
+    `--plu-addr`, or found by probing when the PC refuses the BIND
+    with an 80xx path error.
+  - Brackets and change-direction are handled.
+  - RU chains are used in both directions, with RUs of at most
+    256 bytes.
+  - UNBIND is supported from either side.
+- **The SNAHOST demo application:** commands HELP, TIME, WHO, ECHO, CLEAR
+  and LOGOFF, plus PF3 to log off.
+- **Address matching for OS/2 setups:** `--cm-address` answers on every
+  reading of an address typed into Communications Manager (as entered,
+  bits reversed per byte, bits reversed per half-byte) and logs which one
+  the PC actually uses.
+- **Diagnostics:** `--sniff`, `-v`/`-vv` traces with decoded SNA headers,
+  XID3 fields and sense codes, and `--screens` to print outbound screens.
+- **Loopback test suite:** a simulated PS/2 replays the frames real OS/2
+  1.3 EE sent (XID3, the ACTLU response, the 800F BIND rejections).
+- **Version:** `--version` prints it.

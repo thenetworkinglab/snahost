@@ -1,0 +1,5 @@
+# Logs contain MAC addresses of every device sniffed on the local network
+*.log
+__pycache__/
+*.pyc
+.DS_Store

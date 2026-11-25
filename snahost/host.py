@@ -1,0 +1,619 @@
+"""The fake host: plays VTAM + boundary function for type 2.0 PUs that
+reach it over LLC2.
+
+Per PU (one LLC2 link):
+    TEST/XID exchange -> SABME/UA -> ACTPU -> ACTLU (each LU)
+    -> [USS logon or straight to] BIND -> SDT -> 3270 data
+
+FID2 local addresses used (boundary-function assigned, ODAI=0):
+    SSCP <-> PU    DAF'/OAF' = 00/00
+    SSCP <-> LU    00 <-> locaddr
+    PLU  <-> LU    PLU_ADDR <-> locaddr
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Tuple
+
+from . import ds3270, llc, sna
+from .app import DemoApp
+from .sna import PIU, RH, TH
+
+log = logging.getLogger("snahost")
+trace = logging.getLogger("snahost.trace")
+
+
+@dataclass
+class Config:
+    sap: int = 0x04
+    locaddrs: List[int] = field(default_factory=lambda: [2])
+    applid: str = "SNAHOST"
+    # FID2 local address (and ODAI bit) representing the application (PLU)
+    # on LU-LU sessions.  None = probe: try candidates until the PU stops
+    # rejecting the BIND with 800F (invalid address combination).
+    plu_addr: Optional[int] = None
+    plu_odai: bool = False
+    plu_swap: bool = False       # put plu_addr in DAF' and the LU in OAF'
+    window: int = 2
+    sabme: str = "auto"          # auto: send SABME if peer hasn't; wait: never
+    sabme_delay: float = 1.0
+    xid: str = "xid3"            # reply: xid3 (T2.1), xid3-t4, 4, 2, null
+    xid_nodeid: int = 0x05DFFFFE  # higher than CM's 05D00000: we win roles
+    cp_name: str = "SNAGATE"
+    reactlu: float = 10.0        # re-ACTLU a disabled LU every N s (0 = off)
+    reactlu_max: int = 6
+    uss: bool = False            # show a USS logon screen instead of auto-BIND
+    show_screens: bool = False
+
+
+class LuSession:
+    def __init__(self, pu: "PuSession", locaddr: int):
+        self.pu, self.locaddr = pu, locaddr
+        self.state = "RESET"     # RESET ACTLU_SENT ACTIVE BIND_SENT SDT_SENT DATA
+        self.app: Optional[DemoApp] = None
+        self.need_bb = True
+        self.logged_off = False
+        self.chain = bytearray()
+        self.slu_cap: Optional[int] = None
+        self.reactlu_at: Optional[float] = None
+        self.reactlu_count = 0
+        # Candidate FID2 headers for host->PU LU-LU traffic: (DAF', OAF', ODAI).
+        # The PU answers with DAF'/OAF' mirrored.  Per SNA Formats
+        # (GA27-3136-8 p.3-2/3-3) ODAI is reserved except T2.1<->T2.1, the
+        # PU is 00, the SSCP 00 and an adjacent T4/5 PU X'FF' - so the PLU
+        # is some other "session index" (p.8-91).  Early BIND rejections
+        # (800F) were sent while CM's LU still said "SLU disabled".
+        cfg, found = pu.host.cfg, pu.host.plu_found
+        L = locaddr
+        if cfg.plu_addr is not None:
+            p = cfg.plu_addr
+            tries = [(p, L, cfg.plu_odai) if cfg.plu_swap else (L, p, cfg.plu_odai)]
+        else:
+            tries = [(L, 0x01, False), (L, L, False)]
+            if found is not None:
+                tries.insert(0, found)
+        self.lulu_tries = list(dict.fromkeys(tries))
+        self.lulu_try = 0
+
+    @property
+    def name(self) -> str:
+        return "LU%02X" % self.locaddr
+
+    @property
+    def lulu(self) -> Tuple[int, int, bool]:
+        return self.lulu_tries[self.lulu_try]
+
+    def matches_lulu(self, th: TH) -> bool:
+        """Is this TH (from the PU) LU-LU traffic for our current pair?"""
+        daf, oaf, odai = self.lulu
+        return (self.state in ("BIND_SENT", "SDT_SENT", "DATA")
+                and (th.oaf, th.daf, th.odai) == (daf, oaf, odai))
+
+    def _send_lulu(self, rh: RH, ru: bytes, on_rsp=None) -> None:
+        daf, oaf, odai = self.lulu
+        self.pu.send_request(daf, oaf, rh, ru, expedited=True, on_rsp=on_rsp,
+                             odai=odai)
+
+    def _plu_desc(self) -> str:
+        daf, oaf, odai = self.lulu
+        return "DAF'=%02X OAF'=%02X ODAI=%d" % (daf, oaf, int(odai))
+
+    # -- SSCP-LU ----------------------------------------------------------
+    def activate(self) -> None:
+        self.state = "ACTLU_SENT"
+        self.pu.send_request(self.locaddr, 0x00, sna.sc_rh(), sna.ACTLU_COLD,
+                             expedited=True, on_rsp=self._actlu_rsp)
+
+    def _actlu_rsp(self, rsp: PIU) -> None:
+        if rsp.rh.negative:
+            log.warning("%s: ACTLU rejected %s", self.name, sna.sense_str(rsp.sense))
+            self.state = "RESET"
+            return
+        self.state = "ACTIVE"
+        self.slu_cap = sna.actlu_slu_capability(rsp.ru)
+        log.info("%s: SSCP-LU session active; LU says SLU capability %s",
+                 self.name, sna.SLU_CAP.get(self.slu_cap, repr(self.slu_cap)))
+        if self.slu_cap not in (None, sna.SLU_ENABLED):
+            log.info("%s: not sending BIND until the LU NOTIFYs that it is "
+                     "enabled - start (or restart) the 3270 session on the "
+                     "PS/2", self.name)
+            cfg = self.pu.host.cfg
+            if cfg.reactlu > 0 and self.reactlu_count < cfg.reactlu_max:
+                self.reactlu_at = self.pu.host.clock() + cfg.reactlu
+                log.info("%s: will DACTLU + ACTLU again in %gs if still "
+                         "disabled (try %d of %d)", self.name, cfg.reactlu,
+                         self.reactlu_count + 1, cfg.reactlu_max)
+            return
+        self._lu_ready()
+
+    def tick(self) -> None:
+        if self.reactlu_at is None or self.pu.host.clock() < self.reactlu_at:
+            return
+        self.reactlu_at = None
+        if self.state != "ACTIVE" or self.slu_cap == sna.SLU_ENABLED:
+            return
+        self.reactlu_count += 1
+        log.info("%s: LU still disabled; DACTLU then ACTLU (try %d)",
+                 self.name, self.reactlu_count)
+        self.state = "RESET"
+        self.pu.send_request(self.locaddr, 0x00, sna.sc_rh(), sna.DACTLU,
+                             expedited=True,
+                             on_rsp=lambda rsp: self.activate())
+
+    def _lu_ready(self) -> None:
+        if self.pu.host.cfg.uss:
+            self.send_uss_screen()
+        else:
+            self.bind()
+
+    def send_uss_screen(self, msg: str = "") -> None:
+        """USS message on the SSCP-LU session.  OS/2 EE CM shows SSCP-LU
+        data as plain characters (3270 orders appear as junk), as VTAM's
+        USS messages are: so send EBCDIC text, each line padded to 80
+        columns so it lands on its own row."""
+        lines = ["",
+                 "  SNAHOST  -  fake VTAM USS logon",
+                 "",
+                 "  Terminal %s on PU %s" % (self.name, self.pu.name),
+                 "",
+                 "  Type  LOGON APPLID(%s)  and press ENTER." %
+                 self.pu.host.cfg.applid]
+        if msg:
+            lines += ["", "  " + msg]
+        lines.append("")
+        text = "".join(line[:80].ljust(80) for line in lines)
+        self.pu.send_chain(self.locaddr, 0x00, text.encode(ds3270.EBCDIC))
+
+    def on_sscp_request(self, req: PIU) -> None:
+        name = sna.ru_name(req.rh, req.ru)
+        if req.rh.wants_response:
+            self.pu.send(sna.positive_response(req))
+        if name == "NOTIFY":
+            cap = sna.notify_slu_capability(req.ru)
+            log.info("%s: NOTIFY: SLU capability %s  [%s]", self.name,
+                     sna.SLU_CAP.get(cap, repr(cap)), req.ru[3:].hex())
+            was = self.slu_cap
+            self.slu_cap = cap
+            if (cap == sna.SLU_ENABLED and was != sna.SLU_ENABLED
+                    and self.state == "ACTIVE"):
+                self._lu_ready()
+        elif name == "INITSELF":
+            log.info("%s: INITSELF (logon request)", self.name)
+            if self.state == "ACTIVE":
+                self.bind()
+        elif name == "data":
+            inb = ds3270.parse_inbound(req.ru)
+            text = inb.text() if inb.aid in ds3270.AID_NAMES else \
+                req.ru.decode(ds3270.EBCDIC, "replace").strip()
+            log.info("%s: USS input %r", self.name, text)
+            self._uss_command(text)
+
+    def _uss_command(self, text: str) -> None:
+        words = text.upper().replace("(", " ").replace(")", " ").split()
+        if not words:
+            self.send_uss_screen()
+        elif words[0] == "LOGON":
+            self.bind()
+        else:
+            self.send_uss_screen("Unknown command %s" % words[0])
+
+    # -- LU-LU ------------------------------------------------------------
+    def bind(self) -> None:
+        if self.state != "ACTIVE":
+            return
+        self.state = "BIND_SENT"
+        self.need_bb = True
+        self.logged_off = False
+        daf, oaf, _ = self.lulu
+        self.pu.reset_snf(daf, oaf)
+        self._send_lulu(sna.sc_rh(), sna.build_bind(self.pu.host.cfg.applid),
+                        on_rsp=self._bind_rsp)
+
+    def _bind_rsp(self, rsp: PIU) -> None:
+        if rsp.rh.negative:
+            log.warning("%s: BIND (%s) rejected %s", self.name,
+                        self._plu_desc(), sna.sense_str(rsp.sense))
+            self.state = "ACTIVE"
+            if (rsp.sense[0] == 0x80            # path error: wrong addressing
+                    and self.lulu_try + 1 < len(self.lulu_tries)):
+                self.lulu_try += 1
+                log.info("%s: retrying BIND with %s", self.name,
+                         self._plu_desc())
+                self.bind()
+            elif rsp.sense[0] == 0x80:
+                log.warning("%s: no address pair left to try", self.name)
+            return
+        self.pu.host.plu_found = self.lulu
+        log.info("%s: *** BIND accepted with %s *** sending SDT", self.name,
+                 self._plu_desc())
+        self.state = "SDT_SENT"
+        self._send_lulu(sna.sc_rh(), sna.SDT, on_rsp=self._sdt_rsp)
+
+    def _sdt_rsp(self, rsp: PIU) -> None:
+        if rsp.rh.negative:
+            log.warning("%s: SDT rejected %s", self.name, sna.sense_str(rsp.sense))
+            return
+        self.state = "DATA"
+        log.info("%s: session with %s in data traffic state", self.name,
+                 self.pu.host.cfg.applid)
+        self.app = DemoApp(self.pu.host.cfg.applid, self.session_info)
+        self.send_3270(self.app.start())
+
+    def session_info(self) -> Dict[str, str]:
+        return {"applid": self.pu.host.cfg.applid,
+                "locaddr": "%02X" % self.locaddr,
+                "pu": self.pu.name,
+                "host MAC": llc.mac_str(self.pu.local_mac),
+                "peer MAC": llc.mac_str(self.pu.remote_mac),
+                "peer SAP": "%02X" % self.pu.rsap,
+                "XID": self.pu.peer_xid_desc or "(none)",
+                "FID2": self._plu_desc(),
+                "LLC2": "%d frames in, %d out" % (self.pu.link.frames_in,
+                                                    self.pu.link.frames_out)}
+
+    def send_3270(self, stream: bytes) -> None:
+        if self.pu.host.cfg.show_screens:
+            log.info("%s screen out:\n%s", self.name, ds3270.render(stream))
+        daf, oaf, odai = self.lulu
+        self.pu.send_chain(daf, oaf, stream, bb=self.need_bb, cd=True,
+                           odai=odai)
+        self.need_bb = False
+
+    def on_lulu_request(self, req: PIU) -> None:
+        name = sna.ru_name(req.rh, req.ru)
+        if req.rh.cat == sna.CAT_SC and name == "UNBIND":
+            self.pu.send(sna.positive_response(req))
+            log.info("%s: UNBIND from terminal", self.name)
+            self.state, self.app = "ACTIVE", None
+            if self.pu.host.cfg.uss:
+                self.send_uss_screen("Session ended.")
+            return
+        if req.rh.cat != sna.CAT_FMD or req.rh.fi:
+            if req.rh.wants_response:
+                self.pu.send(sna.positive_response(req))
+            log.info("%s: %s from terminal", self.name, name)
+            return
+        # 3270 inbound data
+        if self.state != "DATA" or self.app is None:
+            self.pu.send(sna.negative_response(req, 0x20050000))
+            return
+        if req.rh.wants_response:
+            self.pu.send(sna.positive_response(req))
+        if req.rh.ebi:
+            self.need_bb = True
+        if req.rh.bci:
+            self.chain = bytearray()
+        self.chain += req.ru
+        if not req.rh.eci:
+            return                       # wait for the rest of the chain
+        inb = ds3270.parse_inbound(bytes(self.chain))
+        log.info("%s: %s cursor=%s %r", self.name, inb.aid_name, inb.cursor,
+                 inb.text())
+        out, logoff = self.app.handle(inb)
+        if out:
+            self.send_3270(out)
+        if logoff:
+            self.unbind()
+
+    def unbind(self) -> None:
+        if self.state in ("DATA", "SDT_SENT", "BIND_SENT"):
+            log.info("%s: sending UNBIND", self.name)
+            self.state, self.app, self.logged_off = "ACTIVE", None, True
+            self._send_lulu(sna.sc_rh(), sna.UNBIND_NORMAL,
+                            on_rsp=self._unbind_rsp)
+
+    def _unbind_rsp(self, rsp: PIU) -> None:
+        if self.pu.host.cfg.uss and self.state == "ACTIVE":
+            self.send_uss_screen("Logged off.")
+
+    def deactivate(self) -> None:
+        if self.state != "RESET":
+            self.unbind()
+            self.pu.send_request(self.locaddr, 0x00, sna.sc_rh(), sna.DACTLU,
+                                 expedited=True)
+            self.state = "RESET"
+
+
+class PuSession:
+    def __init__(self, host: "Host", remote_mac: bytes, rsap: int,
+                 local_mac: bytes):
+        self.host, self.remote_mac, self.rsap = host, remote_mac, rsap
+        self.local_mac = local_mac
+        self.name = "PU@" + llc.mac_str(remote_mac)[-8:]
+        self.link = llc.LinkStation(local_mac, remote_mac, host.cfg.sap, rsap,
+                                    host.send_raw, host.clock,
+                                    window=host.cfg.window, name=self.name)
+        self.link.on_up = self._link_up
+        self.link.on_data = self._on_data
+        self.link.on_down = self._link_down
+        self.state = "LINK"          # LINK ACTPU_SENT ACTIVE
+        self.lus: Dict[int, LuSession] = {}
+        self.snf: Dict[Tuple[int, int, bool], int] = {}
+        self.pending: Dict[Tuple[int, int, int, bool],
+                           Optional[Callable[[PIU], None]]] = {}
+        self.reasm = sna.Reassembler()
+        self.peer_xid: bytes = b""
+        self.peer_xid_desc = ""
+        self.sabme_at: Optional[float] = None
+
+    # -- LLC events -------------------------------------------------------
+    def _link_up(self) -> None:
+        self.sabme_at = None
+        self.snf.clear()
+        self.pending.clear()
+        self.lus = {a: LuSession(self, a) for a in self.host.cfg.locaddrs}
+        self.state = "ACTPU_SENT"
+        log.info("%s: LLC2 up, sending ACTPU", self.name)
+        self.send_request(0x00, 0x00, sna.sc_rh(), sna.ACTPU_COLD,
+                          expedited=True, on_rsp=self._actpu_rsp)
+
+    def _link_down(self, why: str) -> None:
+        log.info("%s: link lost (%s); sessions reset", self.name, why)
+        self.state = "LINK"
+        self.lus = {}
+        self.pending.clear()
+
+    def _actpu_rsp(self, rsp: PIU) -> None:
+        if rsp.rh.negative:
+            log.warning("%s: ACTPU rejected %s", self.name, sna.sense_str(rsp.sense))
+            return
+        self.state = "ACTIVE"
+        log.info("%s: SSCP-PU session active; activating LUs %s", self.name,
+                 ",".join("%02X" % a for a in self.lus))
+        for lu in self.lus.values():
+            lu.activate()
+
+    # -- PIU in/out -------------------------------------------------------
+    def reset_snf(self, daf: int, oaf: int) -> None:
+        self.snf.pop((daf, oaf, False), None)
+        self.snf.pop((daf, oaf, True), None)
+
+    def send(self, piu: PIU) -> None:
+        trace.info("%s >> %s", self.name, piu.describe())
+        self.link.send_data(piu.encode())
+
+    def send_request(self, daf: int, oaf: int, rh: RH, ru: bytes,
+                     expedited: bool = False,
+                     on_rsp: Optional[Callable[[PIU], None]] = None,
+                     odai: bool = False) -> None:
+        key = (daf, oaf, expedited)
+        snf = (self.snf.get(key, 0) + 1) & 0xFFFF
+        self.snf[key] = snf
+        piu = PIU(TH(daf=daf, oaf=oaf, snf=snf, efi=expedited, odai=odai),
+                  rh, ru)
+        if on_rsp is not None or rh.wants_response:
+            self.pending[(daf, oaf, snf, expedited)] = on_rsp
+        self.send(piu)
+
+    def send_chain(self, daf: int, oaf: int, data: bytes, bb: bool = False,
+                   cd: bool = False, odai: bool = False) -> None:
+        """FMD data as an RU chain no element of which exceeds MAX_RU
+        (the BIND's RUSIZES 85 = 8 * 2**5 = 256 bytes)."""
+        pieces = [data[i:i + self.MAX_RU]
+                  for i in range(0, len(data), self.MAX_RU)] or [b""]
+        for n, ru in enumerate(pieces):
+            first, last = n == 0, n == len(pieces) - 1
+            rh = RH(cat=sna.CAT_FMD, dr1=True, eri=True, bci=first, eci=last,
+                    bbi=bb and first, cdi=cd and last)
+            self.send_request(daf, oaf, rh, ru, odai=odai)
+
+    MAX_RU = 256
+
+    def _on_data(self, data: bytes) -> None:
+        try:
+            piu = self.reasm.feed(data)
+        except ValueError as e:
+            log.warning("%s: unparseable I-frame %s (%s)", self.name,
+                        data[:16].hex(), e)
+            return
+        if piu is None:
+            return
+        trace.info("%s << %s", self.name, piu.describe())
+        th = piu.th
+        if piu.rh.response:
+            key = (th.oaf, th.daf, th.snf, th.efi)
+            cb = self.pending.pop(key, None)
+            if piu.rh.negative:
+                log.warning("%s: -RSP to %s: %s", self.name,
+                            sna.ru_name(piu.rh, piu.ru), sna.sense_str(piu.sense))
+            if cb:
+                cb(piu)
+            return
+        for lu in self.lus.values():                    # LU -> PLU
+            if lu.matches_lulu(th):
+                lu.on_lulu_request(piu)
+                return
+        if th.daf == 0x00 and th.oaf == 0x00 and not th.odai:   # PU -> SSCP
+            if piu.rh.wants_response:
+                self.send(sna.positive_response(piu))
+            log.info("%s: %s from PU", self.name, sna.ru_name(piu.rh, piu.ru))
+            return
+        lu = self.lus.get(th.oaf)
+        if th.daf == 0x00 and lu is not None and not th.odai:  # LU -> SSCP
+            lu.on_sscp_request(piu)
+            return
+        log.warning("%s: request on unknown address pair %02X->%02X%s",
+                    self.name, th.oaf, th.daf, " ODAI" if th.odai else "")
+        if piu.rh.wants_response or piu.rh.eri:
+            self.send(sna.negative_response(piu, 0x800F0000))
+
+    def tick(self) -> None:
+        self.link.tick()
+        for lu in list(self.lus.values()):
+            lu.tick()
+        if (self.sabme_at is not None and self.host.clock() >= self.sabme_at
+                and self.link.state == "DISC"):
+            self.sabme_at = None
+            log.info("%s: peer has not sent SABME; sending ours", self.name)
+            self.link.connect()
+
+    def shutdown(self) -> None:
+        if self.link.up:
+            for lu in self.lus.values():
+                lu.deactivate()
+            if self.state != "LINK":
+                self.send_request(0x00, 0x00, sna.sc_rh(), sna.DACTPU,
+                                  expedited=True)
+
+
+class Host:
+    """`macs`: one address, or several the host answers on (e.g. every
+    reading of the address typed into Communications Manager).  Each PU
+    is served from whichever of them it first sent to."""
+
+    def __init__(self, macs, send_raw: Callable[[bytes], None],
+                 clock: Callable[[], float], cfg: Optional[Config] = None):
+        self.macs: List[bytes] = [macs] if isinstance(macs, bytes) else list(macs)
+        self.send_raw, self.clock = send_raw, clock
+        self.cfg = cfg or Config()
+        self.pus: Dict[Tuple[bytes, int], PuSession] = {}
+        self.seen_at: Dict[bytes, int] = {}
+        self.seen_encap = set()
+        self.plu_found: Optional[Tuple[int, bool]] = None
+
+    @property
+    def mac(self) -> bytes:
+        return self.macs[0]
+
+    def _local(self, f: llc.Frame) -> bytes:
+        return f.dst if f.dst in self.macs else self.mac
+
+    def _pu(self, mac: bytes, sap: int, local: bytes) -> PuSession:
+        key = (mac, sap)
+        if key not in self.pus:
+            self.pus[key] = PuSession(self, mac, sap, local)
+            log.info("new partner %s SAP %02X, served as %s",
+                     llc.mac_str(mac), sap, llc.mac_str(local))
+        return self.pus[key]
+
+    def _reply_u(self, f: llc.Frame, ctrl: int, info: bytes) -> None:
+        r = llc.Frame(dst=f.src, src=self._local(f), dsap=f.ssap, ssap=f.dsap,
+                      response=True, kind="U", ctrl=ctrl, pf=f.pf, info=info,
+                      encap=f.encap, pad=f.pad)
+        log.debug(">> %s", r.describe())
+        self.send_raw(llc.build(r))
+
+    def on_frame(self, raw: bytes) -> None:
+        f = llc.parse(raw)
+        if f is None:
+            return
+        if f.dst not in self.macs and f.dst != llc.BROADCAST:
+            return
+        if f.dsap not in (0x00, self.cfg.sap):
+            return
+        if f.dst in self.macs and len(self.macs) > 1:
+            n = self.seen_at.get(f.dst, 0)
+            self.seen_at[f.dst] = n + 1
+            if n == 0:
+                log.info("*** %s is talking to %s ***", llc.mac_str(f.src),
+                         llc.mac_str(f.dst))
+        if f.encap != "802.3" and f.src not in self.seen_encap:
+            self.seen_encap.add(f.src)
+            log.info("%s uses DIX type 80D5 framing (length %s-endian, pad "
+                     "byte %02X); replying the same way. Raw: %s",
+                     llc.mac_str(f.src),
+                     "big" if f.encap == "80d5be" else "little", f.pad,
+                     raw[:32].hex())
+        if f.kind == "U" and f.ctrl == llc.U_TEST:
+            if not f.response:
+                log.info("TEST from %s to %s SAP %02X: answering",
+                         llc.mac_str(f.src), llc.mac_str(f.dst), f.dsap)
+                self._reply_u(f, llc.U_TEST, f.info)
+            return
+        if f.kind == "U" and f.ctrl == llc.U_XID:
+            if not f.response:
+                self._on_xid(f)
+            return
+        if f.dsap != self.cfg.sap or f.dst not in self.macs:
+            return
+        pu = self.pus.get((f.src, f.ssap))
+        if pu is not None and f.dst != pu.local_mac:
+            return
+        if pu is None:
+            if f.kind == "U" and f.ctrl == llc.U_SABME:
+                pu = self._pu(f.src, f.ssap, f.dst)
+            else:
+                if not f.response and f.pf:
+                    self._reply_u(f, llc.U_DM, b"")
+                return
+        pu.link.receive(f)
+
+    def _on_xid(self, f: llc.Frame) -> None:
+        desc = sna.describe_xid(f.info)
+        log.info("XID from %s SAP %02X: %s  [%s]", llc.mac_str(f.src),
+                 f.ssap, desc, f.info.hex() or "-")
+        if f.dsap == 0x00 or (f.info and f.info[0] == 0x81):
+            self._reply_u(f, llc.U_XID, sna.IEEE_XID_CLASS2)
+            return
+        pu = self._pu(f.src, f.ssap, self._local(f))
+        pu.link.encap, pu.link.pad = f.encap, f.pad
+        if f.info:
+            pu.peer_xid, pu.peer_xid_desc = f.info, desc
+        peer3 = sna.parse_xid3(f.info) if f.info else None
+        if peer3 and peer3["max_iframes"]:
+            # CM (OS/2 1.3 EE) says it can receive only 1 I-frame per ack.
+            pu.link.window = max(1, min(self.cfg.window, peer3["max_iframes"]))
+        mode = self.cfg.xid
+        if mode in ("xid3", "xid3-t4"):
+            # OS/2 1.3 EE CM is a T2.1 node: it opens with a null XID and,
+            # when answered with a null XID, sends its XID3 and expects an
+            # XID3 back (GA27-3136-8 pp.2-4..2-7).
+            if not f.info:
+                reply = b""
+            elif peer3:
+                product = [v for k, v in peer3["vectors"] if k == 0x10]
+                # Resolve the link-station role.  Real CM: after seeing our
+                # higher node ID it switches itself to "secondary" and flags
+                # our still-"negotiable" byte 19 bit 2 with CV X'22' 001302.
+                if peer3["role"] == 0:              # peer: secondary
+                    role = 1
+                elif peer3["role"] == 1:            # peer: primary
+                    role = 0
+                else:
+                    role = 1 if self.cfg.xid_nodeid > peer3["nodeid"] else 0
+                pu.xid_role = role
+                reply = sna.build_xid3(
+                    node_type=4 if mode == "xid3-t4" else 2,
+                    nodeid=self.cfg.xid_nodeid, cp_name=self.cfg.cp_name,
+                    als_name=self.cfg.cp_name[:7] + "1",
+                    product_cv=product[0] if product else b"",
+                    state=1, role=role, rw=7)
+                log.info("answering with our XID3: %s", sna.describe_xid(reply))
+            else:
+                reply = sna.build_xid0(node_type=4)
+        elif mode == "null":
+            reply = b""
+        else:
+            # Format 0 node types (p.2-1): 1=T1, 2=T2, 4=subarea (T4/T5).
+            reply = sna.build_xid0(node_type=int(mode))
+        self._reply_u(f, llc.U_XID, reply)
+        if (peer3 and peer3["role"] == 0 and getattr(pu, "xid_role", None) == 1
+                and pu.link.state == "DISC"):
+            # Negotiation is complete and we are primary: the primary sends
+            # SABME at once.  Real CM re-sends its XID ~10 times, 10 ms apart,
+            # then gives up with CV X'22' on our role field.
+            log.info("XID3 negotiation complete: we are primary; sending SABME")
+            pu.sabme_at = None
+            pu.link.connect()
+            return
+        # In XID3 mode a null XID is only the opening move; wait for its XID3.
+        opening = mode in ("xid3", "xid3-t4") and not f.info
+        if self.cfg.sabme == "auto" and pu.link.state == "DISC" and not opening:
+            pu.sabme_at = self.clock() + self.cfg.sabme_delay
+
+    def tick(self) -> None:
+        for pu in list(self.pus.values()):
+            pu.tick()
+
+    def shutdown(self) -> None:
+        for pu in self.pus.values():
+            pu.shutdown()
+
+    def disconnect_all(self) -> None:
+        for pu in self.pus.values():
+            pu.link.disconnect()
+
+    @property
+    def busy(self) -> bool:
+        return any(pu.link.unacked or pu.link.txq for pu in self.pus.values())

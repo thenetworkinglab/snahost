@@ -1,0 +1,511 @@
+"""Loopback tests: a simulated PS/2 (PU 2.0 with one 3270 LU) talks to the
+fake host over an in-memory 'wire'.  Run:  python3 -m unittest -v
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from snahost import ds3270, llc, sna                       # noqa: E402
+from snahost.host import Config, Host                      # noqa: E402
+from snahost.sna import PIU, RH, TH                        # noqa: E402
+
+HOST_MAC = llc.parse_mac("02:00:00:00:37:45")
+PC_MAC = llc.parse_mac("02:00:00:00:00:70")
+
+
+class FakePC:
+    """Plays OS/2 Communications Manager: TEST, XID0, accepts everything."""
+
+    def __init__(self, wire_to_host, clock, host_mac=HOST_MAC, encap="802.3"):
+        self.to_host = wire_to_host
+        self.host_mac = host_mac
+        self.encap = encap
+        self.link = llc.LinkStation(PC_MAC, host_mac, 0x04, 0x04,
+                                    wire_to_host.append, clock, name="pc")
+        self.link.encap = encap
+        self.link.on_data = self._on_data
+        # bind_policy(daf, oaf, odai) -> sense code to reject with, or None
+        # to accept.  None policy accepts anything.
+        self.bind_policy = None
+        self.actlu_rsp_ru = None             # override RSP(ACTLU) contents
+        self.lulu = (0x02, 0x01, False)      # (DAF', OAF', ODAI) as host sends
+        self.binds_seen = []
+        self.u_responses = []
+        self.requests = []
+        self.screens = []
+        self.chain = bytearray()
+        self.snf = 0
+
+    def send_u(self, ctrl, dsap, info=b""):
+        f = llc.Frame(dst=self.host_mac, src=PC_MAC, dsap=dsap, ssap=0x04,
+                      response=False, kind="U", ctrl=ctrl, pf=True, info=info,
+                      encap=self.encap)
+        self.to_host.append(llc.build(f))
+
+    def receive(self, raw):
+        f = llc.parse(raw)
+        assert f.src == self.host_mac, "host answered from %s" % f.src.hex()
+        assert f.encap == self.encap, "host answered in %s" % f.encap
+        if f.kind == "U" and f.ctrl in (llc.U_TEST, llc.U_XID):
+            self.u_responses.append(f)
+        else:
+            self.link.receive(f)
+
+    def _on_data(self, data):
+        piu = PIU(TH.decode(data), RH.decode(data[6:9]), data[9:])
+        if piu.rh.response:
+            return
+        assert len(piu.ru) <= 256, "RU exceeds BIND RUSIZES: %d" % len(piu.ru)
+        if piu.rh.cat == sna.CAT_FMD and not piu.rh.fi:
+            if piu.rh.bci:
+                self.chain = bytearray()
+            self.chain += piu.ru
+            if piu.rh.eci:
+                self.requests.append("data")
+                self.screens.append(ds3270.render(bytes(self.chain)))
+        else:
+            self.requests.append(sna.ru_name(piu.rh, piu.ru))
+        if self.requests[-1] == "BIND":
+            got = (piu.th.daf, piu.th.oaf, piu.th.odai)
+            self.binds_seen.append(got)
+            sense = self.bind_policy(*got) if self.bind_policy else None
+            if sense is not None:
+                self.link.send_data(sna.negative_response(piu, sense).encode())
+                return
+            self.lulu = got
+        if self.requests[-1] == "ACTLU" and self.actlu_rsp_ru is not None:
+            rsp = sna.positive_response(piu)
+            rsp.ru = self.actlu_rsp_ru
+            self.link.send_data(rsp.encode())
+            return
+        if piu.rh.wants_response:
+            self.link.send_data(sna.positive_response(piu).encode())
+
+    def type_enter(self, text):
+        field_addr = 20 * 80 + 7
+        ru = (bytes([0x7D]) + ds3270.enc_addr(field_addr + len(text))
+              + bytes([ds3270.SBA]) + ds3270.enc_addr(field_addr)
+              + text.encode("cp037"))
+        self._send_lulu(ru)
+
+    def press(self, aid):
+        self._send_lulu(bytes([aid]) + ds3270.enc_addr(0))
+
+    def notify(self, cap):
+        """LU -> SSCP NOTIFY with vector X'0C' (secondary LU capability)."""
+        self.snf += 1
+        th = TH(daf=0x00, oaf=0x02, snf=self.snf)
+        rh = RH(cat=sna.CAT_FMD, fi=True, dr1=True)
+        ru = bytes.fromhex("810620") + bytes([0x0C, 0x06, cap, 0, 1, 0, 0, 0])
+        self.link.send_data(PIU(th, rh, ru).encode())
+
+    def _send_lulu(self, ru):
+        self.snf += 1
+        daf, oaf, odai = self.lulu               # answer with the pair mirrored
+        th = TH(daf=oaf, oaf=daf, snf=self.snf, odai=odai)
+        rh = RH(cat=sna.CAT_FMD, dr1=True, eri=True, cdi=True)
+        self.link.send_data(PIU(th, rh, ru).encode())
+
+
+class Rig:
+    def __init__(self, cfg=None, drop=None, host_macs=HOST_MAC,
+                 pc_dials=HOST_MAC, encap="802.3"):
+        self.now = [0.0]
+        clock = lambda: self.now[0]          # noqa: E731
+        self.to_host, self.to_pc = [], []
+        self.host = Host(host_macs, self.to_pc.append, clock, cfg or Config())
+        self.pc = FakePC(self.to_host, clock, host_mac=pc_dials, encap=encap)
+        self.drop = drop            # predicate(raw) -> True to lose a frame
+
+    def pump(self, max_rounds=500):
+        for _ in range(max_rounds):
+            if not self.to_host and not self.to_pc:
+                return
+            while self.to_host:
+                self.host.on_frame(self.to_host.pop(0))
+            while self.to_pc:
+                raw = self.to_pc.pop(0)
+                if self.drop and self.drop(raw):
+                    continue
+                self.pc.receive(raw)
+        raise AssertionError("wire never went quiet")
+
+    def advance(self, seconds, step=0.1):
+        t = 0.0
+        while t < seconds:
+            self.now[0] += step
+            t += step
+            self.host.tick()
+            self.pc.link.tick()
+            self.pump()
+
+    def bring_up(self):
+        self.pc.send_u(llc.U_TEST, 0x00)
+        self.pump()
+        self.pc.send_u(llc.U_XID, 0x04, sna.build_xid0(2, 0x05D, 0x12345))
+        self.pump()
+        self.advance(1.5)
+
+
+class CodecTests(unittest.TestCase):
+    def test_address_roundtrip(self):
+        for a in (0, 1, 79, 80, 1919, 4095):
+            self.assertEqual(ds3270.dec_addr(ds3270.enc_addr(a)), a)
+        self.assertEqual(ds3270.enc_addr(0), b"\x40\x40")
+        self.assertEqual(ds3270.enc_addr(80), b"\xc1\x50")
+
+    def test_rh_classics(self):
+        self.assertEqual(sna.sc_rh().encode(), bytes.fromhex("6b8000"))
+        rsp = sna.positive_response(PIU(TH(0, 0, 1, True), sna.sc_rh(),
+                                        sna.ACTPU_COLD))
+        self.assertEqual(rsp.rh.encode(), bytes.fromhex("eb8000"))
+        self.assertEqual(rsp.th.encode(), bytes.fromhex("2d0000000001"))
+        self.assertEqual(RH(dr1=True, eri=True, cdi=True, bbi=True).encode(),
+                         bytes.fromhex("0390a0"))
+
+    def test_llc_roundtrip(self):
+        for f in (llc.Frame(HOST_MAC, PC_MAC, 4, 4, False, "I", ns=5, nr=9,
+                            info=b"abc"),
+                  llc.Frame(HOST_MAC, PC_MAC, 4, 4, True, "S", ctrl=llc.S_RR,
+                            nr=127, pf=True),
+                  llc.Frame(HOST_MAC, PC_MAC, 0, 4, False, "U",
+                            ctrl=llc.U_XID, pf=True, info=b"\x02\x00\x05\xd0\x00\x01")):
+            g = llc.parse(llc.build(f))
+            self.assertEqual((g.kind, g.ctrl, g.ns, g.nr, g.pf, g.response,
+                              g.info, g.dsap, g.ssap),
+                             (f.kind, f.ctrl, f.ns, f.nr, f.pf, f.response,
+                              f.info, f.dsap, f.ssap))
+
+    def test_80d5_roundtrip_and_endianness(self):
+        for encap in ("80d5be", "80d5le"):
+            f = llc.Frame(HOST_MAC, PC_MAC, 4, 4, False, "I", ns=3, nr=4,
+                          info=b"\x2c\x00\x02\x01\x00\x01" + b"x" * 20,
+                          encap=encap)
+            raw = llc.build(f)
+            self.assertEqual(raw[12:14], b"\x80\xd5")
+            self.assertEqual(len(raw), 60)               # padded
+            g = llc.parse(raw)
+            self.assertEqual((g.encap, g.ns, g.nr, g.info),
+                             (encap, 3, 4, f.info))       # padding stripped
+        # a TEST with no info: length 3, big-endian 0003 vs little 0300
+        be = bytes.fromhex("4000eca20080" "0000c0000070" "80d5" "0003" "00"
+                           "0004f3") + b"\0" * 37
+        self.assertEqual(llc.parse(be).encap, "80d5be")
+        le = bytes.fromhex("4000eca20080" "0000c0000070" "80d5" "0300" "00"
+                           "0004f3") + b"\0" * 37
+        self.assertEqual(llc.parse(le).encap, "80d5le")
+        self.assertEqual(llc.parse(le).ctrl, llc.U_TEST)
+
+    def test_xid_describe(self):
+        d = sna.describe_xid(sna.build_xid0(2, 0x05D, 0x12345))
+        self.assertIn("IDBLK=05D IDNUM=12345", d)
+
+    def test_bitswap(self):
+        self.assertEqual(llc.bitswap_mac(bytes.fromhex("08005a123456")),
+                         bytes.fromhex("10005a482c6a"))
+
+    def test_ibm_etherand_help_example(self):
+        self.assertEqual(llc.nibble_reverse_mac(bytes.fromhex("46982C8BA713")),
+                         bytes.fromhex("2691431D5E8C"))
+
+    def test_cm_address_readings(self):
+        got = [m.hex() for _, m in
+               llc.cm_address_readings(bytes.fromhex("4000ECA20080"))]
+        self.assertEqual(got, ["4000eca20080", "020037450001", "200073540010"])
+
+
+class SessionTests(unittest.TestCase):
+    def test_full_session(self):
+        rig = Rig()
+        rig.bring_up()
+        kinds = [f.ctrl for f in rig.pc.u_responses]
+        self.assertEqual(kinds, [llc.U_TEST, llc.U_XID])
+        self.assertTrue(rig.pc.link.up)
+        self.assertEqual(rig.pc.requests[:4], ["ACTPU", "ACTLU", "BIND", "SDT"])
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
+        self.assertIn("LU 02", rig.pc.screens[-1])
+
+        rig.pc.type_enter("time")
+        rig.pump()
+        self.assertIn("It is", rig.pc.screens[-1])
+
+        rig.pc.type_enter("who")
+        rig.pump()
+        self.assertIn("IDBLK=05D IDNUM=12345", rig.pc.screens[-1])
+
+        rig.pc.press(0xF3)                     # PF3 = logoff
+        rig.pump()
+        self.assertEqual(rig.pc.requests[-1], "UNBIND")
+
+    def test_pc_sends_sabme(self):
+        rig = Rig(Config(sabme="wait"))
+        rig.pc.send_u(llc.U_XID, 0x04, sna.build_xid0(2, 0x05D, 1))
+        rig.pump()
+        rig.advance(1.0)
+        self.assertFalse(rig.pc.link.up)       # host waited
+        rig.pc.link.connect()
+        rig.pump()
+        self.assertTrue(rig.pc.link.up)
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
+
+    def test_lost_iframe_recovered(self):
+        dropped = []
+
+        def drop_first_iframe(raw):
+            f = llc.parse(raw)
+            if f.kind == "I" and not dropped:
+                dropped.append(f)
+                return True
+            return False
+
+        rig = Rig(drop=drop_first_iframe)
+        rig.bring_up()
+        self.assertEqual(len(dropped), 1)       # ACTPU was lost once
+        rig.advance(3.0)                        # T1 poll -> retransmit
+        self.assertEqual(rig.pc.requests[:4], ["ACTPU", "ACTLU", "BIND", "SDT"])
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
+
+    def test_answers_on_whichever_reading_cm_uses(self):
+        readings = [m for _, m in
+                    llc.cm_address_readings(bytes.fromhex("4000ECA20080"))]
+        for dialled in readings:
+            rig = Rig(host_macs=readings, pc_dials=dialled)
+            rig.bring_up()
+            self.assertTrue(rig.pc.link.up, dialled.hex())
+            self.assertIn("SNAHOST", rig.pc.screens[-1])
+            self.assertEqual(rig.host.seen_at, {dialled: rig.host.seen_at[dialled]})
+
+    def test_full_session_over_80d5(self):
+        readings = [m for _, m in
+                    llc.cm_address_readings(bytes.fromhex("4000ECA20080"))]
+        for encap in ("80d5be", "80d5le"):
+            rig = Rig(host_macs=readings, pc_dials=readings[0], encap=encap)
+            rig.bring_up()
+            self.assertTrue(rig.pc.link.up, encap)
+            self.assertIn("SNAHOST", rig.pc.screens[-1])
+            rig.pc.type_enter("echo over eighty dee five")
+            rig.pump()
+            self.assertIn("over eighty dee five", rig.pc.screens[-1])
+
+    # RSP(ACTLU) exactly as OS/2 1.3 EE CM sent it on 2026-11-24:
+    # CV X'00' (max RU 256, no unsolicited SSCP requests) and CV X'0C'
+    # with secondary LU capability 0001 = disabled.
+    CM_ACTLU_RSP = bytes.fromhex("0d010100850000000c06010001000000")
+
+    # XID3 exactly as OS/2 1.3 EE CM sent it (2026-11-25 00:11, 96-byte
+    # version carrying CV X'22' after we answered with a null XID).
+    CM_XID3 = bytes.fromhex(
+        "326005d000000000b00800000000000000010b710005890000000001000e07f4d7"
+        "e2f2d4f7f00e09f7c2c1c1c1c1c1c1e41028001111040e02f5f6f6f9f3f3f6f0f2"
+        "f1f3f0161103130011f8f5f7f0f0f0f0f0f0f0f0f0f0f0f0f02203000000")
+
+    def test_decode_cm_xid3(self):
+        x = sna.parse_xid3(self.CM_XID3)
+        self.assertEqual((x["node_type"], x["cp_name"], x["als_name"]),
+                         (2, "PS2M70", "BAAAAAAU"))
+        self.assertEqual((x["state"], x["role"], x["abm"], x["max_btu"],
+                          x["max_iframes"], x["init_self_ok"]),
+                         (2, 3, True, 1417, 1, False))
+        self.assertEqual(x["errors"], ["000000"])
+
+    def test_xid3_negotiation_like_cm(self):
+        rig = Rig(encap="80d5be")
+        rig.pc.send_u(llc.U_TEST, 0x00)
+        rig.pc.send_u(llc.U_XID, 0x04)                  # CM opens: null XID
+        rig.pump()
+        rig.advance(2.0)
+        self.assertFalse(rig.pc.link.up)                # no SABME yet
+        self.assertEqual(rig.pc.u_responses[-1].info, b"")
+        rig.pc.send_u(llc.U_XID, 0x04, self.CM_XID3)    # then its XID3
+        rig.pump()
+        ours = sna.parse_xid3(rig.pc.u_responses[-1].info)
+        self.assertEqual((ours["node_type"], ours["state"], ours["cp_name"]),
+                         (2, 1, "SNAGATE"))
+        self.assertGreater(ours["nodeid"], 0x05D00000)  # we win the roles
+        self.assertTrue(any(k == 0x10 for k, _ in ours["vectors"]))
+        pu = list(rig.host.pus.values())[0]
+        self.assertEqual(pu.link.window, 1)             # CM receives 1 I-frame
+        rig.advance(1.5)
+        self.assertTrue(rig.pc.link.up)
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
+
+    def test_xid3_role_resolution(self):
+        """Real CM flagged our 'negotiable' role (CV X'22' 001302 = byte 19
+        bit 2) once it had declared itself secondary."""
+        cm_secondary = bytes.fromhex(
+            "325b05d000000000b00400000000000000010b410005890000000001000e07"
+            "f4d7e2f2d4f7f00e09f7c2c1c1c1c1c1c1f11028001111040e02f5f6f6f9f3"
+            "f3f6f0f2f1f3f0161103130011f8f5f7f0f0f0f0f0f0f0f0f0f0f0f0f0")
+        self.assertEqual(sna.parse_xid3(cm_secondary)["role"], 0)
+        for peer, want in ((self.CM_XID3, 1), (cm_secondary, 1)):
+            rig = Rig(encap="80d5be")
+            rig.pc.send_u(llc.U_XID, 0x04, peer)
+            rig.pump()
+            ours = sna.parse_xid3(rig.pc.u_responses[-1].info)
+            self.assertEqual(ours["role"], want)          # primary
+            self.assertEqual(rig.pc.u_responses[-1].info[19] & 0x30, 0x10)
+
+    def test_primary_sends_sabme_at_once_when_cm_goes_secondary(self):
+        cm_secondary = bytearray(self.CM_XID3[:-5])       # drop the CV X'22'
+        cm_secondary[1] = len(cm_secondary)
+        cm_secondary[9] = 0x04                            # proceeding
+        cm_secondary[19] = 0x41                           # ABM, secondary
+        rig = Rig(encap="80d5be")
+        rig.pc.send_u(llc.U_XID, 0x04, self.CM_XID3)      # negotiable
+        rig.pump()
+        self.assertFalse(rig.pc.link.up)
+        rig.pc.send_u(llc.U_XID, 0x04, bytes(cm_secondary))
+        rig.pump()                                        # no clock advance
+        self.assertTrue(rig.pc.link.up)
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
+
+    def test_decode_cm_actlu_response(self):
+        self.assertEqual(sna.actlu_slu_capability(self.CM_ACTLU_RSP), 0x1)
+        self.assertEqual(sna.actlu_slu_capability(b"\x0d\x01"), sna.SLU_ENABLED)
+        self.assertEqual(sna.notify_slu_capability(
+            bytes.fromhex("8106200c0603000100000000")), sna.SLU_ENABLED)
+
+    def test_waits_for_notify_when_lu_disabled(self):
+        rig = Rig(encap="80d5be")
+        rig.pc.actlu_rsp_ru = self.CM_ACTLU_RSP
+        rig.bring_up()
+        self.assertIn("ACTLU", rig.pc.requests)
+        self.assertNotIn("BIND", rig.pc.requests)      # held back
+        rig.pc.notify(0x01)                            # still disabled
+        rig.pump()
+        self.assertNotIn("BIND", rig.pc.requests)
+        rig.pc.notify(0x03)                            # enabled
+        rig.pump()
+        self.assertEqual(rig.pc.binds_seen, [(0x02, 0x01, False)])
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
+        rig.pc.type_enter("time")
+        rig.pump()
+        self.assertIn("It is", rig.pc.screens[-1])
+
+    def test_xid_reply_is_valid_node_type(self):
+        rig = Rig()
+        rig.bring_up()
+        xid = [f for f in rig.pc.u_responses if f.ctrl == llc.U_XID][0]
+        self.assertEqual(xid.info[0], 0x04)          # format 0, subarea node
+        rig = Rig(Config(xid="null"))
+        rig.bring_up()
+        xid = [f for f in rig.pc.u_responses if f.ctrl == llc.U_XID][0]
+        self.assertEqual(xid.info, b"")
+
+    def test_reactlu_while_disabled(self):
+        rig = Rig(Config(reactlu=5.0))
+        rig.pc.actlu_rsp_ru = self.CM_ACTLU_RSP
+        rig.bring_up()
+        self.assertEqual(rig.pc.requests.count("ACTLU"), 1)
+        rig.advance(5.5)
+        self.assertEqual(rig.pc.requests.count("DACTLU"), 1)
+        self.assertEqual(rig.pc.requests.count("ACTLU"), 2)
+        rig.pc.actlu_rsp_ru = None                    # now it comes up enabled
+        rig.advance(5.5)
+        self.assertEqual(rig.pc.requests.count("ACTLU"), 3)
+        self.assertIn("BIND", rig.pc.requests)
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
+        rig.advance(30)                               # and stops retrying
+        self.assertEqual(rig.pc.requests.count("ACTLU"), 3)
+
+    def test_reactlu_gives_up(self):
+        rig = Rig(Config(reactlu=1.0, reactlu_max=3))
+        rig.pc.actlu_rsp_ru = self.CM_ACTLU_RSP
+        rig.bring_up()
+        rig.advance(20)
+        self.assertEqual(rig.pc.requests.count("ACTLU"), 4)
+        self.assertNotIn("BIND", rig.pc.requests)
+
+    def test_bind_address_probe(self):
+        """The default pair, or the fallback if CM refuses the first with
+        a path error."""
+        for wanted in [(0x02, 0x01, False), (0x02, 0x02, False)]:
+            rig = Rig(encap="80d5be")
+            rig.pc.bind_policy = lambda d, o, i, w=wanted: (
+                None if (d, o, i) == w else (0x80090000 if i else 0x800F0000))
+            rig.bring_up()
+            self.assertEqual(rig.pc.binds_seen[-1], wanted)
+            self.assertIn("SNAHOST", rig.pc.screens[-1], wanted)
+            rig.pc.type_enter("time")          # LU-LU traffic both ways
+            rig.pump()
+            self.assertIn("It is", rig.pc.screens[-1], wanted)
+            self.assertEqual(rig.host.plu_found, wanted)
+
+    def test_bind_probe_gives_up(self):
+        rig = Rig()
+        rig.pc.bind_policy = lambda d, o, i: 0x800F0000   # nothing works
+        rig.bring_up()
+        self.assertEqual(rig.pc.binds_seen, [(0x02, 0x01, False),
+                                             (0x02, 0x02, False)])
+        self.assertFalse(rig.pc.screens)
+
+    def test_bind_probe_stops_on_non_path_error(self):
+        rig = Rig()
+        rig.pc.bind_policy = lambda d, o, i: 0x08210000   # bad BIND image
+        rig.bring_up()
+        self.assertEqual(len(rig.pc.binds_seen), 1)
+
+    def test_explicit_plu_addr(self):
+        rig = Rig(Config(plu_addr=0xFF))
+        rig.bring_up()
+        self.assertEqual(rig.pc.binds_seen, [(0x02, 0xFF, False)])
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
+        rig = Rig(Config(plu_addr=0x01, plu_odai=True, plu_swap=True))
+        rig.bring_up()
+        self.assertEqual(rig.pc.binds_seen, [(0x01, 0x02, True)])
+        rig.pc.type_enter("time")
+        rig.pump()
+        self.assertIn("It is", rig.pc.screens[-1])
+
+    def test_chained_input(self):
+        rig = Rig()
+        rig.bring_up()
+        ru = (bytes([0x7D]) + ds3270.enc_addr(0) + bytes([ds3270.SBA])
+              + ds3270.enc_addr(1607) + ("echo " + "x" * 300).encode("cp037"))
+        for n, i in enumerate(range(0, len(ru), 200)):
+            rig.pc.snf += 1
+            rh = RH(cat=sna.CAT_FMD, dr1=True, eri=True, bci=(i == 0),
+                    eci=(i + 200 >= len(ru)), cdi=(i + 200 >= len(ru)))
+            rig.pc.link.send_data(PIU(TH(rig.pc.lulu[1], rig.pc.lulu[0], rig.pc.snf, odai=rig.pc.lulu[2]), rh,
+                                      ru[i:i + 200]).encode())
+        rig.pump()
+        self.assertIn("x" * 70, rig.pc.screens[-1])
+
+    def test_uss_logon_plain_text(self):
+        """CM shows SSCP-LU data as plain characters, so the USS message is
+        plain text and the logon may come back as bare EBCDIC."""
+        rig = Rig(Config(uss=True))
+        rig.bring_up()
+        sscp = [s for s in rig.pc.screens if "USS logon" in s][-1]
+        self.assertIn("LOGON APPLID(SNAHOST)", sscp)
+        self.assertNotIn("\x1d", sscp)
+        rig.pc.snf += 1
+        th = TH(daf=0x00, oaf=0x02, snf=rig.pc.snf)
+        rh = RH(cat=sna.CAT_FMD, dr1=True)
+        rig.pc.link.send_data(PIU(th, rh, "LOGON APPLID(SNAHOST)".encode(
+            "cp037")).encode())
+        rig.pump()
+        self.assertIn("BIND", rig.pc.requests)
+        self.assertIn("Session bound", rig.pc.screens[-1])
+
+    def test_uss_logon(self):
+        rig = Rig(Config(uss=True))
+        rig.bring_up()
+        self.assertIn("LOGON APPLID(SNAHOST)", rig.pc.screens[-1])
+        self.assertNotIn("BIND", rig.pc.requests)
+        # terminal types the logon on the SSCP-LU session
+        rig.pc.snf += 1
+        th = TH(daf=0x00, oaf=0x02, snf=rig.pc.snf)
+        rh = RH(cat=sna.CAT_FMD, dr1=True)
+        ru = (b"\x7d" + ds3270.enc_addr(0) + b"\x11" + ds3270.enc_addr(803)
+              + "logon applid(snahost)".encode("cp037"))
+        rig.pc.link.send_data(PIU(th, rh, ru).encode())
+        rig.pump()
+        self.assertIn("BIND", rig.pc.requests)
+        self.assertIn("Session bound", rig.pc.screens[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()
