@@ -192,6 +192,7 @@ status line, and row 24 is the `===>` input line.
 | PF9 | Backspace |
 | PF10 / PF11 | Left / Right |
 | PF12 | the typed letters as Ctrl keys: `x` then PF12 is Ctrl-X |
+| PF13 | like ENTER, then watch: keep updating until Attn |
 | PA1 | Ctrl-C |
 | PA2, CLEAR | redraw the screen |
 | PF1 | toggle the status line: key help or session details |
@@ -208,6 +209,13 @@ after that waits for your next key; PA2 shows it. The Attn key (CM sends
 it as an SNA SIGNAL) unlocks the keyboard at once, so you can type, or
 press PF3 for Esc, while a program is still busy. `--term-hold SECONDS`
 unlocks it after that long even while output keeps coming.
+
+**Watch (PF13).** Programs that redraw on a timer, such as `top`, pause
+between frames for longer than that half second, so normally the
+keyboard comes back between frames and later frames wait for a key. PF13
+works like ENTER (with nothing typed it sends nothing) but keeps the
+keyboard locked and the screen updating, however long the pauses, until
+you press Attn. The status line says so while it lasts.
 `--term-flow free` sends updates at any time, but OS/2 1.3 CM refuses
 them with sense 081B (receiver in transmit mode): the session is
 half-duplex, and while CM holds the direction it may not receive. snahost

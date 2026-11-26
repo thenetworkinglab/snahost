@@ -466,6 +466,55 @@ class GatewayTests(unittest.TestCase):
         rig.pump()
         self.assertFalse(rig.pc.host_may_send)
 
+    @staticmethod
+    def attn(rig):
+        rig.pc.snf += 1
+        daf, oaf, odai = rig.pc.lulu
+        rig.pc.link.send_data(PIU(
+            TH(daf=oaf, oaf=daf, snf=rig.pc.snf, efi=True),
+            RH(cat=sna.CAT_DFC, fi=True, dr1=True),
+            bytes([0xC9, 0x00, 0x01, 0x00, 0x00])).encode())
+        rig.pump()
+
+    def test_pf13_watches_through_pauses_until_attn(self):
+        rig = self.connect()
+        rig.enter("top", aid=0xC1)                     # PF13
+        rig.advance(0.1)
+        self.assertEqual(rig.procs[0].written, [b"top", b"\r"])
+        self.assertIn("Watching", rig.pc.screens[-1])
+        for i in range(5):                             # a frame a second
+            rig.app.on_output(b"\x1b[Hframe %d" % i)
+            rig.advance(1.0)
+            self.assertTrue(rig.pc.host_may_send)      # keyboard locked
+            self.assertIn("frame %d" % i, rig.pc.screens[-1])
+        self.assertEqual(rig.pc.violations, [])
+        self.attn(rig)
+        self.assertFalse(rig.pc.host_may_send)         # keyboard back
+        self.assertNotIn("Watching", rig.pc.screens[-1])
+        rig.app.on_output(b"\x1b[Hframe 9")            # back to normal:
+        rig.advance(1.0)                               # held for a key
+        self.assertNotIn("frame 9", rig.pc.screens[-1])
+        self.assertEqual(rig.pc.violations, [])
+
+    def test_pf13_with_nothing_typed_just_watches(self):
+        rig = self.connect()
+        rig.pc.press(0xC1)
+        rig.pump()
+        rig.advance(2.0)
+        self.assertEqual(rig.procs[0].written, [])
+        self.assertTrue(rig.pc.host_may_send)
+        self.assertTrue(rig.app.watching)
+
+    def test_watch_ends_when_program_exits(self):
+        rig = self.connect()
+        rig.enter("make", aid=0xC1)
+        rig.advance(0.5)
+        rig.app._ended("exit 0")
+        rig.advance(1.0)
+        self.assertFalse(rig.app.watching)
+        self.assertFalse(rig.pc.host_may_send)
+        self.assertIn("Session ended (exit 0)", rig.pc.screens[-1])
+
     def test_query_then_gateway(self):
         rig = GatewayRig(query=True)
         rig.bring_up()

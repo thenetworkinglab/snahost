@@ -55,7 +55,8 @@ ANSI16 = {0: None, 1: RED, 2: GREEN, 3: YELLOW, 4: BLUE, 5: PINK,
           6: TURQUOISE, 7: WHITE, 8: BLUE, 9: RED, 10: GREEN, 11: YELLOW,
           12: BLUE, 13: PINK, 14: TURQUOISE, 15: WHITE}
 
-KEY_HELP = ("PF2=NoCR 3=Esc 4=Tab 5=BkTab 7/8=Up/Dn 10/11=Lt/Rt 12=Ctrl "
+WATCH_MSG = "Watching: the keyboard stays locked until you press Attn (Esc)."
+KEY_HELP = ("PF3=Esc 4=Tab 5=BkTab 7/8=Up/Dn 10/11=Lt/Rt 12=Ctrl 13=Watch "
             "PA1=^C PA2=Redraw")
 
 
@@ -271,6 +272,7 @@ class TermApp:
         self.status_dirty = False
         self.clear_input = False
         self.input_hidden = False
+        self.watching = False        # PF13: keep the direction until Attn
         self.closed = False
         self.ended_shown = False
 
@@ -316,6 +318,7 @@ class TermApp:
 
     def _ended(self, why: str) -> None:
         self.state = "ENDED"
+        self.watching = False
         self.status_msg = "Session ended (%s). Press ENTER to log off." % why
         self.status_dirty = True
         log.info("%s: terminal program ended (%s)", self.port.name, why)
@@ -363,6 +366,8 @@ class TermApp:
         if text:
             self.clear_input = True
         name = inb.aid_name
+        if name != "PF13":
+            self._watch(False)
         if name in ("CLEAR", "PA2"):
             self.need_full = True
             return None, False
@@ -387,6 +392,8 @@ class TermApp:
                     self._say("\r\nThat doesn't look like user@host: %r\r\n"
                               % text)
             return None, False
+        if name == "PF13":
+            self._watch(True)
         keys = self._keys(name, text)
         for i, k in enumerate(keys):
             self.pending_keys.append((now + i * self.cfg.cr_delay, k))
@@ -410,6 +417,8 @@ class TermApp:
         }
         if aid == "PF12":
             return [ctrl_keys(text)] if text else []
+        if aid == "PF13":                         # like ENTER, then watch
+            return [data, b"\r"] if data else []
         out = [data] if data else []
         if aid == "ENTER":
             out.append(b"\r")
@@ -423,9 +432,23 @@ class TermApp:
             if self.proc is not None:
                 self.proc.write(k)
 
+    def _watch(self, on: bool) -> None:
+        """PF13 watch mode: hold the direction and keep drawing, however
+        long the program pauses (top, a build), until Attn."""
+        if on == self.watching:
+            return
+        self.watching = on
+        if on:
+            log.info("%s: watching until Attn", self.port.name)
+            self.status_msg = WATCH_MSG
+        elif self.status_msg == WATCH_MSG:
+            self.status_msg = ""
+        self.status_dirty = True
+
     def on_signal(self) -> None:
         """The Attn key: give the keyboard back now."""
         log.info("%s: SIGNAL (Attn): unlocking the keyboard", self.port.name)
+        self._watch(False)
         if self.port.has_direction:
             self._send(final=True)
 
@@ -447,7 +470,10 @@ class TermApp:
         if self.proc is not None:
             self.proc.flush()
         dirty = bool(self.vt.dirty) or self.need_full or self.status_dirty
-        if self.port.has_direction:
+        if self.port.has_direction and self.watching:
+            if dirty and now - self.last_send >= self.cfg.interval:
+                self._send(final=False)
+        elif self.port.has_direction:
             busy = (now - self.last_output < self.cfg.quiet
                     or bool(self.pending_keys))
             held_too_long = (self.cfg.max_hold > 0 and self.hold_since
