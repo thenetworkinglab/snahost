@@ -20,6 +20,11 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   - `--term-flow free` (writes while the keyboard is unlocked) is refused
     by OS/2 1.3 CM with sense 081B, receiver in transmit mode; snahost
     falls back to the normal behaviour when it sees that.
+  - Ending a session always ends its program: SIGHUP to the program's
+    whole process group, SIGKILL after a second if anything ignores it,
+    and the child is reaped (no zombies while snahost keeps running).
+    This happens on logoff, UNBIND, link loss, Ctrl-C, `kill` (SIGTERM),
+    a closed terminal window (SIGHUP), and if snahost itself fails.
   - Box drawing and blocks through Graphic Escape into the APL set (code
     page 310, codes checked against x3270 and the CP310 chart), used when
     the Query Reply shows GE; `--term-ge auto|on|off`. Without GE, big

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import select
+import signal
 import sys
 import time
 
@@ -163,6 +164,11 @@ def main(argv=None) -> int:
                  " ".join(cfg.term.argv(cfg.term.dest or "{dest}")))
     log.info("Remote SAP %02X.  Ctrl-C to stop.", cfg.sap)
 
+    def _stop(signum, frame):
+        raise KeyboardInterrupt          # kill / closed terminal: as Ctrl-C
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGHUP, _stop)
+
     try:
         while True:
             r, _, _ = select.select([tr] + list(host.watched), [], [], 0.05)
@@ -187,6 +193,7 @@ def main(argv=None) -> int:
             host.tick()
         host.disconnect_all()
     finally:
+        host.close_apps()                # never leave a program running
         tr.close()
     return 0
 

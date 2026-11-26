@@ -442,6 +442,16 @@ class GatewayTests(unittest.TestCase):
         rig.pump()
         self.assertTrue(rig.procs[0].closed)
 
+    def test_shutdown_and_link_loss_close_programs(self):
+        rig = self.connect()
+        rig.host.close_apps()                          # every way out
+        self.assertTrue(rig.procs[0].closed)
+        rig.host.close_apps()                          # safe twice
+        rig2 = self.connect()
+        pu = next(iter(rig2.host.pus.values()))
+        pu._link_down("test")                          # PS/2 vanished
+        self.assertTrue(rig2.procs[0].closed)
+
     def test_asks_for_destination(self):
         rig = GatewayRig()
         rig.bring_up()
@@ -582,6 +592,26 @@ class GatewayTests(unittest.TestCase):
 
 class RealPtyTests(unittest.TestCase):
     """One run through a real pseudo-terminal and /bin/sh."""
+
+    def _group_left(self, pgid):
+        out = os.popen("ps -A -o pgid=,pid=").read().split()
+        return [int(p) for g, p in zip(out[::2], out[1::2])
+                if int(g) == pgid]
+
+    def test_close_ends_the_whole_program(self):
+        if os.geteuid() == 0:
+            self.skipTest("run the tests as a normal user")
+        from snahost.ptyproc import PtyProcess
+        cases = [["sleep", "30"],                       # exits on SIGHUP
+                 ["sh", "-c", "trap '' HUP; sleep 30"],  # ignores it
+                 ["sh", "-c", "nohup sleep 30 >/dev/null 2>&1 & wait"]]
+        for argv in cases:
+            p = PtyProcess(argv, 22, 80)
+            time.sleep(0.2)
+            p.close(grace=0.3)
+            self.assertIsNotNone(p.exit_status, argv)   # reaped: no zombie
+            time.sleep(0.05)
+            self.assertEqual(self._group_left(p.pid), [], argv)
 
     def test_shell_round_trip(self):
         if os.geteuid() == 0:

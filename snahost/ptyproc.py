@@ -14,6 +14,7 @@ import pwd
 import signal
 import struct
 import termios
+import time
 from typing import Dict, List, Optional
 
 
@@ -133,14 +134,31 @@ class PtyProcess:
                                     else 128 + os.WTERMSIG(status))
         return self.exit_status
 
-    def close(self) -> None:
+    def close(self, grace: float = 1.0) -> None:
+        """End the program and everything it started: SIGHUP to its
+        process group (it is a session leader), the pty closed, then
+        SIGKILL if it is still there after `grace` seconds.  Always reaped,
+        so no zombie is left while snahost keeps running."""
         if self.poll() is None:
-            try:
-                os.kill(self.pid, signal.SIGHUP)
-            except ProcessLookupError:
-                pass
+            self._signal_group(signal.SIGHUP)
         try:
             os.close(self.fd)
         except OSError:
             pass
-        self.poll()
+        end = time.monotonic() + grace
+        while self.poll() is None and time.monotonic() < end:
+            time.sleep(0.02)
+        if self.poll() is None:
+            self._signal_group(signal.SIGKILL)
+            try:
+                os.waitpid(self.pid, 0)
+            except ChildProcessError:
+                pass
+            self.exit_status = 128 + signal.SIGKILL
+        self._signal_group(signal.SIGKILL)      # stragglers that ignore HUP
+
+    def _signal_group(self, sig: int) -> None:
+        try:
+            os.killpg(self.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass

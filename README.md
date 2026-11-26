@@ -243,6 +243,14 @@ has, such as `*` for bullets.
   everything typed on the PS/2 crosses the LAN to the Mac as plain
   EBCDIC: SNA here has no encryption.
 
+**When the session ends.** Logging off, an UNBIND, losing the link (within
+about 40 seconds of the PS/2 going quiet), Ctrl-C, `kill`, or closing
+snahost's terminal window all end the program: it gets SIGHUP, as when an
+ssh window is closed, and SIGKILL a second later if it ignores that. The
+remote side then ends as any dropped ssh session does. To be able to pick
+up where you left off instead, run the remote program under tmux, for
+example `--term-cmd "ssh -t {dest} tmux new -A -s main"`.
+
 ## OS/2 1.3 EE setup
 
 1. **Adapter and protocol.** The stack is `PROTMAN` + an NDIS MAC driver

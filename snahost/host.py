@@ -789,6 +789,13 @@ class Host:
         for pu in self.pus.values():
             pu.shutdown()
 
+    def close_apps(self) -> None:
+        """End every session's application (and so its terminal program).
+        Safe to call more than once; used on every way out of snahost."""
+        for pu in self.pus.values():
+            for lu in pu.lus.values():
+                lu._drop_app()
+
     def disconnect_all(self) -> None:
         for pu in self.pus.values():
             pu.link.disconnect()
