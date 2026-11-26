@@ -15,6 +15,34 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   silent.
 - **The real OS/2 1.3 EE Query Reply** as a test fixture, and what it
   shows in the README.
+- **Terminal gateway (`--ssh`):** a 3270-to-VT100 protocol converter
+  offered as a second application, `LOGON APPLID(SSH) DATA(user@host)`.
+  - `--term-flow free` (writes while the keyboard is unlocked) is refused
+    by OS/2 1.3 CM with sense 081B, receiver in transmit mode; snahost
+    falls back to the normal behaviour when it sees that.
+  - PF12 sends the typed letters as Control keys (`x` then PF12 is
+    Ctrl-X, for nano), and the key help on the status line lists it.
+  - Attn on OS/2 1.3 CM sends an SNA SIGNAL (code 00010000), and the
+    gateway answers it by unlocking the keyboard: tested on the real
+    PS/2.
+  - Anything typed while the program has echo off (a password prompt)
+    is kept out of the log, in both the text line and the RU trace.
+  - It runs `ssh` (or `--term-cmd`) on a pseudo-terminal, as the user who
+    ran sudo, never as root.
+  - A VT100/xterm emulator (`vt.py`) draws a 22x80 screen.
+  - Colours, bold, reverse and underline are mapped onto the 3270's seven
+    colours and its highlighting.
+  - PF and PA keys stand in for Esc, Tab, the arrows, Ctrl-C and so on.
+  - The input line becomes non-display at password prompts.
+  - Output is sent while the host holds the half-duplex direction, and
+    the keyboard unlocks when the program goes quiet. Attn (SIGNAL)
+    unlocks it at once.
+- **The USS logon** lists the available applications and takes
+  `APPLID(...)` and `DATA(...)`. An unknown APPLID gets a message instead
+  of a BIND.
+- **`ds3270.ScreenBuffer`:** applies Write and Erase/Write streams,
+  including Set Attribute and Repeat to Address, onto a presentation
+  space.
 
 ## 2026.11.25-2
 

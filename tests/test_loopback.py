@@ -62,6 +62,11 @@ class FakePC:
         self.reject_ext_bind = None          # sense for a BIND with PSERVIC X'80'
         self.query_reply = SAMPLE_QUERY_REPLY  # None: ignore the query
         self.query_sense = None              # -RSP the query with this
+        self.refuse_out_of_turn = False      # -RSP 081B, as OS/2 CM does
+        self.buffer = ds3270.ScreenBuffer()  # the 3270 presentation space
+        self.raw_streams = []                # every complete outbound chain
+        self.host_may_send = True            # HDX flip-flop direction
+        self.violations = []                 # host data sent without direction
 
     def send_u(self, ctrl, dsap, info=b""):
         f = llc.Frame(dst=self.host_mac, src=PC_MAC, dsap=dsap, ssap=0x04,
@@ -90,10 +95,23 @@ class FakePC:
             if piu.rh.eci:
                 if self.chain[:1] == bytes([query.CMD_WSF]):
                     self.requests.append("WSF")
+                    self.host_may_send = False
                     self._answer_query(piu)
                     return
                 self.requests.append("data")
-                self.screens.append(ds3270.render(bytes(self.chain)))
+                stream = bytes(self.chain)
+                self.raw_streams.append(stream)
+                if (piu.th.daf, piu.th.oaf) == (self.lulu[0], self.lulu[1]):
+                    if not self.host_may_send:
+                        self.violations.append(stream)
+                        if self.refuse_out_of_turn:
+                            self.link.send_data(sna.negative_response(
+                                piu, 0x081B0000).encode())
+                            return
+                    if piu.rh.cdi:
+                        self.host_may_send = False
+                self.buffer.apply(stream)
+                self.screens.append(self.buffer.text())
         else:
             self.requests.append(sna.ru_name(piu.rh, piu.ru))
         if self.requests[-1] == "BIND":
@@ -132,10 +150,10 @@ class FakePC:
             self.link.send_data(PIU(TH(daf=oaf, oaf=daf, snf=self.snf,
                                        odai=odai), rh,
                                     data[i:i + 100]).encode())
+        self.host_may_send = True
 
-    def type_enter(self, text):
-        field_addr = 20 * 80 + 7
-        ru = (bytes([0x7D]) + ds3270.enc_addr(field_addr + len(text))
+    def type_enter(self, text, field_addr=20 * 80 + 7, aid=0x7D):
+        ru = (bytes([aid]) + ds3270.enc_addr(field_addr + len(text))
               + bytes([ds3270.SBA]) + ds3270.enc_addr(field_addr)
               + text.encode("cp037"))
         self._send_lulu(ru)
@@ -152,6 +170,7 @@ class FakePC:
         self.link.send_data(PIU(th, rh, ru).encode())
 
     def _send_lulu(self, ru):
+        self.host_may_send = True
         self.snf += 1
         daf, oaf, odai = self.lulu               # answer with the pair mirrored
         th = TH(daf=oaf, oaf=daf, snf=self.snf, odai=odai)

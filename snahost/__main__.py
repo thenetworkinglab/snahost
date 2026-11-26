@@ -10,6 +10,7 @@ import time
 
 from . import __version__, llc
 from .host import Config, Host
+from .termapp import TermConfig
 
 log = logging.getLogger("snahost")
 
@@ -62,6 +63,29 @@ def main(argv=None) -> int:
                    help="BIND with extended data stream and send a Read "
                    "Partition Query; logs what the terminal supports "
                    "(colours, highlighting, screen sizes, file transfer)")
+    g = p.add_argument_group(
+        "terminal gateway",
+        "offer a second application that runs a terminal program (ssh) on "
+        "the 3270: LOGON APPLID(SSH) DATA(user@host)")
+    g.add_argument("--ssh", action="store_true",
+                   help="enable the gateway application")
+    g.add_argument("--ssh-applid", default="SSH", metavar="NAME",
+                   help="its application name (default SSH)")
+    g.add_argument("--ssh-dest", metavar="USER@HOST",
+                   help="always connect here instead of asking")
+    g.add_argument("--term-cmd", metavar="COMMAND",
+                   help="program to run instead of 'ssh {dest}'; {dest} is "
+                   "replaced by the destination (e.g. \"ssh -t {dest} claude\", "
+                   "or \"zsh -l\" for a shell on this Mac)")
+    g.add_argument("--term-type", default="xterm-256color", metavar="TERM",
+                   help="TERM for the program (default xterm-256color)")
+    g.add_argument("--term-flow", choices=["lock", "free"], default="lock",
+                   help="lock: only write while holding the direction "
+                   "(default); free: also write while the keyboard is "
+                   "unlocked (OS/2 1.3 CM refuses this with 081B)")
+    g.add_argument("--term-hold", type=float, default=0.0, metavar="SECONDS",
+                   help="give the keyboard back after this long even while "
+                   "output is still flowing (default 0 = never)")
     p.add_argument("--sniff", action="store_true",
                    help="log every 802.2 frame on the wire (promiscuous)")
     p.add_argument("--screens", action="store_true",
@@ -107,6 +131,12 @@ def main(argv=None) -> int:
                  plu_odai=a.plu_odai, plu_swap=a.plu_swap,
                  xid=a.xid, reactlu=a.reactlu,
                  uss=a.uss, query=a.query, show_screens=a.screens)
+    if a.ssh or a.term_cmd or a.ssh_dest:
+        cfg.term = TermConfig(dest=a.ssh_dest, term=a.term_type,
+                              flow=a.term_flow, max_hold=a.term_hold)
+        if a.term_cmd:
+            cfg.term.command = TermConfig.parse_command(a.term_cmd)
+        cfg.term_applid = a.ssh_applid.upper()
     host = Host(macs, tr.send, time.monotonic, cfg)
 
     log.info("snahost %s on %s  SAP %02X  LUs %s  APPLID %s", __version__,
@@ -122,12 +152,18 @@ def main(argv=None) -> int:
             log.info("host MAC %s  (byte-bit-reversed: %s)",
                      llc.mac_str(m).replace(":", "").upper(),
                      llc.mac_str(llc.bitswap_mac(m)).replace(":", "").upper())
+    if cfg.term is not None:
+        log.info("terminal gateway: APPLID %s runs %s", cfg.term_applid,
+                 " ".join(cfg.term.argv(cfg.term.dest or "{dest}")))
     log.info("Remote SAP %02X.  Ctrl-C to stop.", cfg.sap)
 
     try:
         while True:
-            r, _, _ = select.select([tr], [], [], 0.05)
-            if r:
+            r, _, _ = select.select([tr] + list(host.watched), [], [], 0.05)
+            for fd in r:
+                if fd is not tr:
+                    host.on_fd(fd)
+            if tr in r:
                 for raw in tr.recv():
                     if a.sniff:
                         _sniff(raw)

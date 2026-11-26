@@ -153,6 +153,80 @@ Other options:
 - `--version` prints the version.
 - Ctrl-C shuts down cleanly: UNBIND, DACTLU, DACTPU, then DISC.
 
+## Terminal gateway (SSH over SNA)
+
+With `--ssh`, snahost offers a second application, `SSH`, next to
+`SNAHOST`. It is a 3270-to-VT100 protocol converter: it runs `ssh` on a
+pseudo-terminal on the Mac and shows that terminal on the PS/2's 3270
+session, with colour. That makes it possible to run a full-screen program
+such as Claude Code on another machine from OS/2.
+
+```bash
+sudo --preserve-env=SSH_AUTH_SOCK python3 -m snahost -i en5 --cm-address 4000ECA20080 --uss --query --ssh -v --log ssh.log
+```
+
+On the PS/2, at the USS logon message, type:
+
+```
+LOGON APPLID(SSH) DATA(user@host)
+```
+
+Without `DATA(...)` the gateway asks for the destination. `--ssh-dest`
+fixes it, and `--term-cmd` runs a different command, for example
+`--term-cmd "ssh -t {dest} claude"` to go straight into Claude Code, or
+`--term-cmd "zsh -l"` for a shell on the Mac itself.
+
+**The screen:** rows 1–22 are the remote terminal (22x80), row 23 is a
+status line, and row 24 is the `===>` input line.
+
+**Keys.** A 3270 sends nothing until ENTER or a PF/PA key, so:
+
+| 3270 key | Sends |
+|---|---|
+| ENTER | the typed text, then Return |
+| PF2 | the typed text, without Return |
+| PF3 | Esc (interrupts Claude Code) |
+| PF4 / PF5 | Tab / Shift-Tab |
+| PF6 | Ctrl-D |
+| PF7 / PF8 | Up / Down |
+| PF9 | Backspace |
+| PF10 / PF11 | Left / Right |
+| PF12 | the typed letters as Ctrl keys: `x` then PF12 is Ctrl-X |
+| PA1 | Ctrl-C |
+| PA2, CLEAR | redraw the screen |
+| PF1 | toggle the status line: key help or session details |
+| Attn | nothing sent; unlocks the keyboard while output is still coming |
+
+On OS/2 1.3 CM's default keyboard, PA1 is Alt+Insert and Attn is Esc.
+
+**Direction.** The 3270 session is half-duplex flip-flop: only the side
+holding the direction may send. After each key, snahost holds it and
+sends the program's output as it arrives, while the keyboard stays
+locked (CM shows `X SYSTEM` in its bottom row). Once the program has
+been quiet for half a second, the keyboard unlocks. Output that arrives
+after that waits for your next key; PA2 shows it. The Attn key (CM sends
+it as an SNA SIGNAL) unlocks the keyboard at once, so you can type, or
+press PF3 for Esc, while a program is still busy. `--term-hold SECONDS`
+unlocks it after that long even while output keeps coming.
+`--term-flow free` sends updates at any time, but OS/2 1.3 CM refuses
+them with sense 081B (receiver in transmit mode): the session is
+half-duplex, and while CM holds the direction it may not receive. snahost
+then switches that session back to the normal behaviour and redraws at the
+next key.
+
+**Colour.** Terminal colours are matched to the 3270's seven: default text
+is green, bold white, dim grey blue, and a coloured background becomes
+reverse video in that colour. Characters EBCDIC lacks are drawn with
+what it has (`+ - |` for box drawing, `*` for bullets).
+
+**Security.**
+- `ssh` runs as the account that ran `sudo`, never as root, with that
+  account's keys, `~/.ssh/config` and `known_hosts`.
+- `--preserve-env=SSH_AUTH_SOCK` lets it use your ssh-agent.
+- When ssh asks for a password, the input line becomes non-display. But
+  everything typed on the PS/2 crosses the LAN to the Mac as plain
+  EBCDIC: SNA here has no encryption.
+
 ## OS/2 1.3 EE setup
 
 1. **Adapter and protocol.** The stack is `PROTMAN` + an NDIS MAC driver
@@ -236,9 +310,13 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `snahost/sna.py` | FID2 TH, RH, PIU, chaining/reassembly, BIND, XID0/XID3, control vectors, sense codes |
 | `snahost/ds3270.py` | 3270 data stream: screen builder, inbound parser, text renderer |
 | `snahost/query.py` | Read Partition Query and the Query Reply decoder |
+| `snahost/vt.py` | VT100/xterm screen emulator |
+| `snahost/termapp.py` | the 3270-to-terminal converter (layout, keys, colours, direction) |
+| `snahost/ptyproc.py` | the program on a pseudo-terminal, run as the sudo user |
 | `snahost/host.py` | the host: XID negotiation, PU and LU session state machines |
 | `snahost/app.py` | the demo application (HELP, TIME, WHO, ECHO, CLEAR, LOGOFF) |
 | `tests/test_loopback.py` | a simulated PS/2 that exercises the whole stack |
+| `tests/test_term.py` | the emulator, the colour mapping, and gateway sessions |
 
 ## License
 
@@ -257,10 +335,11 @@ made that day. The current version is in `snahost/__init__.py`, and
 
 ## Possible next steps
 
-- A 3270-to-VT100 converter behind a second APPLID: SSH from the PS/2's
-  3270 session to another machine (to run a full-screen program such as
-  Claude Code), then IND$FILE file transfer to bring files back to OS/2.
-  `--query` is the first step: it shows what CM's emulator can display.
+- `IND$FILE` file transfer, to bring files built on the remote machine
+  back to OS/2. CM 1.3 offers no DFT, so it has to be the screen-based
+  CUT method.
+- Box drawing through graphic escape into CM's APL character set (code
+  page 310), instead of `+ - |`.
 
 - Add the PS/2 Model 55SX as a second PU, with both machines logged on at
   once.

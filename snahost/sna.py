@@ -141,6 +141,7 @@ SENSE = {
     0x0806: "resource unknown",
     0x0812: "insufficient resource",
     0x0815: "function active",
+    0x081B: "receiver in transmit mode",
     0x0821: "invalid session parameters",
     0x0835: "invalid parameter",
     0x0857: "SSCP-LU session not active",
@@ -188,14 +189,17 @@ class PIU:
     def sense(self) -> Optional[bytes]:
         return self.ru[:4] if self.rh.sdi else None
 
-    def describe(self) -> str:
+    def describe(self, redact: bool = False) -> str:
+        """One-line summary; redact=True hides the RU bytes (typed secrets)."""
         s = "%s%s %02X->%02X snf=%d %s %s" % (
             "EXP" if self.th.efi else "NOR", " ODAI" if self.th.odai else "",
             self.th.oaf, self.th.daf,
             self.th.snf, ru_name(self.rh, self.ru), self.rh.flags())
         if self.sense:
             s += " sense=" + sense_str(self.sense)
-        if self.ru:
+        if self.ru and redact:
+            s += " ru=<%d bytes hidden>" % len(self.ru)
+        elif self.ru:
             s += " ru=" + (self.ru[:48].hex() + ("..." if len(self.ru) > 48 else ""))
         return s
 

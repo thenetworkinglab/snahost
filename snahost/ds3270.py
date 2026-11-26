@@ -14,9 +14,11 @@ CMD_WRITE = 0xF1
 CMD_ERASE_WRITE = 0xF5
 CMD_ERASE_WRITE_ALT = 0x7E
 CMD_EAU = 0x6F
+CMD_WSF = 0xF3
 
 # Orders
 SF, SBA, IC, PT, RA, EUA = 0x1D, 0x11, 0x13, 0x05, 0x3C, 0x12
+SFE, SA, MF, GE = 0x29, 0x28, 0x2C, 0x08
 
 WCC_RESET_KBD_MDT = 0xC3   # reset, keyboard restore, reset MDT
 
@@ -133,40 +135,111 @@ def parse_inbound(data: bytes) -> Inbound:
     return inb
 
 
+class ScreenBuffer:
+    """A 3270 presentation space that outbound streams are applied to, in
+    the order the terminal would: Erase/Write clears it, Write updates it.
+    Tracks each position's character and Set Attribute colour/highlight
+    (for logs and tests; field attributes show as blanks)."""
+
+    def __init__(self, rows: int = 24, cols: int = 80):
+        self.rows, self.cols = rows, cols
+        self.size = rows * cols
+        self.clear()
+
+    def clear(self) -> None:
+        self.chars = [" "] * self.size
+        self.color = [0] * self.size
+        self.highlight = [0] * self.size
+        self.cursor = 0
+
+    def apply(self, stream: bytes) -> "ScreenBuffer":
+        if not stream:
+            return self
+        i = 0
+        if stream[0] in (CMD_ERASE_WRITE, CMD_ERASE_WRITE_ALT):
+            self.clear()
+            i = 2
+        elif stream[0] == CMD_WRITE:
+            i = 2
+        elif stream[0] in (CMD_EAU, CMD_WSF):
+            return self
+        else:
+            self.clear()                    # plain text (SSCP-LU data)
+        size, pos = self.size, 0
+        color = hl = 0
+
+        def put(ch: str) -> None:
+            nonlocal pos
+            self.chars[pos], self.color[pos], self.highlight[pos] = ch, color, hl
+            pos = (pos + 1) % size
+
+        while i < len(stream):
+            b = stream[i]
+            if b == SBA:
+                pos = dec_addr(stream[i + 1:i + 3]) % size
+                i += 3
+            elif b == SF:
+                put(" ")
+                i += 2
+            elif b in (SFE, MF):
+                n = stream[i + 1] if i + 1 < len(stream) else 0
+                if b == SFE:
+                    put(" ")
+                i += 2 + 2 * n
+            elif b == SA:
+                t, v = stream[i + 1], stream[i + 2]
+                if t == 0x00:
+                    color = hl = 0
+                elif t == 0x42:
+                    color = v
+                elif t == 0x41:
+                    hl = v
+                i += 3
+            elif b == IC:
+                self.cursor = pos
+                i += 1
+            elif b == PT:
+                i += 1
+            elif b == RA:
+                stop = dec_addr(stream[i + 1:i + 3]) % size
+                c = stream[i + 3]
+                if c == GE:
+                    ch, i = "?", i + 5
+                else:
+                    ch = bytes([c]).decode(EBCDIC, "replace") if c >= 0x40 else " "
+                    i += 4
+                while True:
+                    put(ch)
+                    if pos == stop:
+                        break
+            elif b == EUA:
+                i += 3
+            elif b == GE:
+                put("?")
+                i += 2
+            else:
+                put(bytes([b]).decode(EBCDIC, "replace") if b >= 0x40 else " ")
+                i += 1
+        return self
+
+    def line(self, row: int) -> str:
+        return "".join(self.chars[row * self.cols:(row + 1) * self.cols])
+
+    def text(self) -> str:
+        lines = [self.line(r).rstrip() for r in range(self.rows)]
+        while lines and not lines[-1]:
+            lines.pop()
+        return "\n".join(lines)
+
+    def color_at(self, row: int, col: int) -> int:
+        return self.color[row * self.cols + col]
+
+    def highlight_at(self, row: int, col: int) -> int:
+        return self.highlight[row * self.cols + col]
+
+
 def render(stream: bytes, rows: int = 24, cols: int = 80) -> str:
     """Interpret an outbound Write/Erase-Write onto a blank buffer."""
-    size = rows * cols
-    buf = [" "] * size
     if not stream:
         return ""
-    i = 2 if stream[0] in (CMD_WRITE, CMD_ERASE_WRITE,
-                           CMD_ERASE_WRITE_ALT) else 0
-    pos = 0
-    while i < len(stream):
-        b = stream[i]
-        if b == SBA:
-            pos = dec_addr(stream[i + 1:i + 3]) % size
-            i += 3
-        elif b == SF:
-            buf[pos] = " "
-            pos = (pos + 1) % size
-            i += 2
-        elif b == IC or b == PT:
-            i += 1
-        elif b == RA:
-            stop = dec_addr(stream[i + 1:i + 3]) % size
-            ch = bytes([stream[i + 3]]).decode(EBCDIC, "replace")
-            while pos != stop:
-                buf[pos] = ch if stream[i + 3] >= 0x40 else " "
-                pos = (pos + 1) % size
-            i += 4
-        elif b == EUA:
-            i += 3
-        else:
-            buf[pos] = bytes([b]).decode(EBCDIC, "replace") if b >= 0x40 else " "
-            pos = (pos + 1) % size
-            i += 1
-    lines = ["".join(buf[r * cols:(r + 1) * cols]).rstrip() for r in range(rows)]
-    while lines and not lines[-1]:
-        lines.pop()
-    return "\n".join(lines)
+    return ScreenBuffer(rows, cols).apply(stream).text()

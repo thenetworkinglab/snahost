@@ -14,11 +14,13 @@ FID2 local addresses used (boundary-function assigned, ODAI=0):
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import ds3270, llc, query, sna
 from .app import DemoApp
+from .termapp import TermApp, TermConfig
 from .sna import PIU, RH, TH
 
 log = logging.getLogger("snahost")
@@ -47,6 +49,9 @@ class Config:
     uss: bool = False            # show a USS logon screen instead of auto-BIND
     query: bool = False          # extended-data-stream BIND + Read Partition Query
     query_timeout: float = 5.0
+    # 3270-to-terminal converter (e.g. ssh) offered as a second application
+    term: Optional[TermConfig] = None
+    term_applid: str = "SSH"
     show_screens: bool = False
 
 
@@ -65,6 +70,9 @@ class LuSession:
         self.query_at: Optional[float] = None
         self.caps: Optional[query.Capabilities] = None
         self.queried = False
+        self.applid = pu.host.cfg.applid    # the application being logged on to
+        self.logon_data: Optional[str] = None
+        self.direction_ours = False         # HDX flip-flop: may we send?
         # Candidate FID2 headers for host->PU LU-LU traffic: (DAF', OAF', ODAI).
         # The PU answers with DAF'/OAF' mirrored.  Per SNA Formats
         # (GA27-3136-8 p.3-2/3-3) ODAI is reserved except T2.1<->T2.1, the
@@ -139,6 +147,8 @@ class LuSession:
             log.warning("%s: no Query Reply after %.0f s; carrying on without",
                         self.name, self.pu.host.cfg.query_timeout)
             self._query_done(None)
+        if self.app is not None and hasattr(self.app, "tick"):
+            self.app.tick()
         if self.reactlu_at is None or self.pu.host.clock() < self.reactlu_at:
             return
         self.reactlu_at = None
@@ -170,6 +180,10 @@ class LuSession:
                  "",
                  "  Type  LOGON APPLID(%s)  and press ENTER." %
                  self.pu.host.cfg.applid]
+        cfg = self.pu.host.cfg
+        if cfg.term is not None:
+            lines.append("  or    LOGON APPLID(%s) DATA(user@host)" %
+                         cfg.term_applid)
         if msg:
             lines += ["", "  " + msg]
         lines.append("")
@@ -200,11 +214,26 @@ class LuSession:
             log.info("%s: USS input %r", self.name, text)
             self._uss_command(text)
 
+    def applications(self) -> List[str]:
+        cfg = self.pu.host.cfg
+        apps = [cfg.applid.upper(), "SNAHOST"]
+        if cfg.term is not None:
+            apps.append(cfg.term_applid.upper())
+        return list(dict.fromkeys(apps))
+
     def _uss_command(self, text: str) -> None:
         words = text.upper().replace("(", " ").replace(")", " ").split()
         if not words:
             self.send_uss_screen()
         elif words[0] == "LOGON":
+            m = re.search(r"APPLID\(\s*([^)\s]*)\s*\)", text, re.I)
+            d = re.search(r"DATA\(\s*([^)]*?)\s*\)", text, re.I)
+            applid = m.group(1).upper() if m else self.pu.host.cfg.applid
+            if applid not in self.applications():
+                self.send_uss_screen("APPLID %s is not available" % applid)
+                return
+            self.applid = applid
+            self.logon_data = d.group(1) if d else None
             self.bind()
         else:
             self.send_uss_screen("Unknown command %s" % words[0])
@@ -219,8 +248,7 @@ class LuSession:
         daf, oaf, _ = self.lulu
         self.pu.reset_snf(daf, oaf)
         self._send_lulu(sna.sc_rh(),
-                        sna.build_bind(self.pu.host.cfg.applid,
-                                       ext_ds=self.ext_ds),
+                        sna.build_bind(self.applid, ext_ds=self.ext_ds),
                         on_rsp=self._bind_rsp)
 
     def _bind_rsp(self, rsp: PIU) -> None:
@@ -253,13 +281,50 @@ class LuSession:
             log.warning("%s: SDT rejected %s", self.name, sna.sense_str(rsp.sense))
             return
         self.state = "DATA"
+        self.direction_ours = True
         log.info("%s: session with %s in data traffic state", self.name,
-                 self.pu.host.cfg.applid)
-        self.app = DemoApp(self.pu.host.cfg.applid, self.session_info)
+                 self.applid)
+        self.app = self._make_app()
         if self.ext_ds:
             self.send_query()
         else:
-            self.send_3270(self.app.start())
+            self._start_app()
+
+    def _make_app(self):
+        cfg = self.pu.host.cfg
+        if cfg.term is not None and self.applid == cfg.term_applid.upper():
+            return TermApp(self.applid, self, cfg.term, dest=self.logon_data)
+        return DemoApp(self.applid, self.session_info)
+
+    def _start_app(self) -> None:
+        out = self.app.start()
+        if out:
+            self.send_3270(out)
+
+    def _drop_app(self) -> None:
+        app, self.app = self.app, None
+        if app is not None and hasattr(app, "close"):
+            app.close()
+
+    # -- what TermApp needs from its session (the "port") ---------------------
+    @property
+    def input_hidden(self) -> bool:
+        """Terminal input may be a password (the app says so): keep it out
+        of the log."""
+        return bool(getattr(self.app, "secret_input", False))
+
+    @property
+    def has_direction(self) -> bool:
+        return self.state == "DATA" and self.direction_ours
+
+    def clock(self) -> float:
+        return self.pu.host.clock()
+
+    def watch(self, fd: int, cb) -> None:
+        self.pu.host.watch(fd, cb)
+
+    def unwatch(self, fd: int) -> None:
+        self.pu.host.unwatch(fd)
 
     # -- capability probe ---------------------------------------------------
     def send_query(self) -> None:
@@ -274,6 +339,7 @@ class LuSession:
                            bb=self.need_bb, cd=True, odai=odai,
                            on_rsp=self._query_rsp)
         self.need_bb = False
+        self.direction_ours = False
 
     def _query_rsp(self, rsp: PIU) -> None:
         if rsp.rh.negative and self.query_at is not None:
@@ -297,10 +363,11 @@ class LuSession:
         if caps is not None:
             self.caps = caps
         if waiting and self.state == "DATA" and self.app is not None:
-            self.send_3270(self.app.start())
+            self.direction_ours = True     # a refused/unanswered query: ours
+            self._start_app()
 
     def session_info(self) -> Dict[str, str]:
-        return {"applid": self.pu.host.cfg.applid,
+        return {"applid": self.applid,
                 "locaddr": "%02X" % self.locaddr,
                 "pu": self.pu.name,
                 "host MAC": llc.mac_str(self.pu.local_mac),
@@ -313,20 +380,29 @@ class LuSession:
                 "LLC2": "%d frames in, %d out" % (self.pu.link.frames_in,
                                                     self.pu.link.frames_out)}
 
-    def send_3270(self, stream: bytes) -> None:
+    def on_out_of_turn(self) -> None:
+        """The terminal refused data sent while it held the direction
+        (sense 081B, receiver in transmit mode)."""
+        if hasattr(self.app, "on_out_of_turn"):
+            self.app.on_out_of_turn()
+
+    def send_3270(self, stream: bytes, cd: bool = True) -> None:
         if self.pu.host.cfg.show_screens:
             log.info("%s screen out:\n%s", self.name, ds3270.render(stream))
         daf, oaf, odai = self.lulu
-        self.pu.send_chain(daf, oaf, stream, bb=self.need_bb, cd=True,
+        self.pu.send_chain(daf, oaf, stream, bb=self.need_bb, cd=cd,
                            odai=odai)
         self.need_bb = False
+        if cd:
+            self.direction_ours = False
 
     def on_lulu_request(self, req: PIU) -> None:
         name = sna.ru_name(req.rh, req.ru)
         if req.rh.cat == sna.CAT_SC and name == "UNBIND":
             self.pu.send(sna.positive_response(req))
             log.info("%s: UNBIND from terminal", self.name)
-            self.state, self.app = "ACTIVE", None
+            self.state = "ACTIVE"
+            self._drop_app()
             if self.pu.host.cfg.uss:
                 self.send_uss_screen("Session ended.")
             return
@@ -334,6 +410,8 @@ class LuSession:
             if req.rh.wants_response:
                 self.pu.send(sna.positive_response(req))
             log.info("%s: %s from terminal", self.name, name)
+            if name == "SIGNAL" and hasattr(self.app, "on_signal"):
+                self.app.on_signal()
             return
         # 3270 inbound data
         if self.state != "DATA" or self.app is None:
@@ -343,6 +421,8 @@ class LuSession:
             self.pu.send(sna.positive_response(req))
         if req.rh.ebi:
             self.need_bb = True
+        if req.rh.cdi:
+            self.direction_ours = True
         if req.rh.bci:
             self.chain = bytearray()
         self.chain += req.ru
@@ -352,8 +432,12 @@ class LuSession:
             self._on_query_reply(bytes(self.chain))
             return
         inb = ds3270.parse_inbound(bytes(self.chain))
-        log.info("%s: %s cursor=%s %r", self.name, inb.aid_name, inb.cursor,
-                 inb.text())
+        if self.input_hidden:
+            log.info("%s: %s cursor=%s <%d characters hidden>", self.name,
+                     inb.aid_name, inb.cursor, len(inb.text()))
+        else:
+            log.info("%s: %s cursor=%s %r", self.name, inb.aid_name,
+                     inb.cursor, inb.text())
         out, logoff = self.app.handle(inb)
         if out:
             self.send_3270(out)
@@ -363,7 +447,8 @@ class LuSession:
     def unbind(self) -> None:
         if self.state in ("DATA", "SDT_SENT", "BIND_SENT"):
             log.info("%s: sending UNBIND", self.name)
-            self.state, self.app, self.logged_off = "ACTIVE", None, True
+            self.state, self.logged_off = "ACTIVE", True
+            self._drop_app()
             self._send_lulu(sna.sc_rh(), sna.UNBIND_NORMAL,
                             on_rsp=self._unbind_rsp)
 
@@ -415,6 +500,8 @@ class PuSession:
     def _link_down(self, why: str) -> None:
         log.info("%s: link lost (%s); sessions reset", self.name, why)
         self.state = "LINK"
+        for lu in self.lus.values():
+            lu._drop_app()
         self.lus = {}
         self.pending.clear()
 
@@ -466,6 +553,14 @@ class PuSession:
 
     MAX_RU = 256
 
+    def _secret(self, piu: PIU) -> bool:
+        """True for terminal input typed while the program has echo off
+        (a password prompt): it must not reach the log."""
+        if piu.rh.response:
+            return False
+        return any(lu.matches_lulu(piu.th) and lu.input_hidden
+                   for lu in self.lus.values())
+
     def _on_data(self, data: bytes) -> None:
         try:
             piu = self.reasm.feed(data)
@@ -475,14 +570,19 @@ class PuSession:
             return
         if piu is None:
             return
-        trace.info("%s << %s", self.name, piu.describe())
         th = piu.th
+        trace.info("%s << %s", self.name,
+                   piu.describe(redact=self._secret(piu)))
         if piu.rh.response:
             key = (th.oaf, th.daf, th.snf, th.efi)
             cb = self.pending.pop(key, None)
             if piu.rh.negative:
                 log.warning("%s: -RSP to %s: %s", self.name,
                             sna.ru_name(piu.rh, piu.ru), sna.sense_str(piu.sense))
+                if piu.sense[:2] == b"\x08\x1b":       # wrote out of turn
+                    for lu in self.lus.values():
+                        if lu.matches_lulu(th):
+                            lu.on_out_of_turn()
             if cb:
                 cb(piu)
             return
@@ -537,6 +637,19 @@ class Host:
         self.seen_at: Dict[bytes, int] = {}
         self.seen_encap = set()
         self.plu_found: Optional[Tuple[int, bool]] = None
+        self.watched: Dict[int, Callable[[], None]] = {}
+
+    def watch(self, fd: int, cb: Callable[[], None]) -> None:
+        """Ask the main loop to call cb when fd is readable."""
+        self.watched[fd] = cb
+
+    def unwatch(self, fd: int) -> None:
+        self.watched.pop(fd, None)
+
+    def on_fd(self, fd: int) -> None:
+        cb = self.watched.get(fd)
+        if cb is not None:
+            cb()
 
     @property
     def mac(self) -> bytes:
