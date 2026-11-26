@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Raw Ethernet send/receive on macOS (and the BSDs) via /dev/bpf.
 
 Needs root.  No third-party packages: the ioctls are issued with fcntl.

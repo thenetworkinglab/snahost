@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """sudo python3 -m snahost -i en5 [options]"""
 from __future__ import annotations
 

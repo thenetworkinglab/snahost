@@ -222,6 +222,15 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `snahost/app.py` | the demo application (HELP, TIME, WHO, ECHO, CLEAR, LOGOFF) |
 | `tests/test_loopback.py` | a simulated PS/2 that exercises the whole stack |
 
+## License
+
+snahost is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option)
+any later version. It is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY. See [LICENSE](LICENSE) for the full text. Every
+source file carries an `SPDX-License-Identifier: GPL-3.0-or-later` line.
+
 ## Versioning
 
 Versions are calendar based, `YYYY.MM.DD-N`, where `N` counts the releases

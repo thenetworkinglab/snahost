@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The fake host: plays VTAM + boundary function for type 2.0 PUs that
 reach it over LLC2.
 

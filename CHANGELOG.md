@@ -3,6 +3,14 @@
 All notable changes to snahost are recorded here. Versions are calendar
 based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
+## 2026.11.25-2
+
+### Added
+
+- **License:** GNU GPL version 3 or later. The full text is in `LICENSE`,
+  and every source file carries an `SPDX-License-Identifier:
+  GPL-3.0-or-later` line.
+
 ## 2026.11.25-1
 
 First release. snahost runs a complete native SNA session with OS/2 1.3

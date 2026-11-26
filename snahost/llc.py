@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """IEEE 802.3 framing, IEEE 802.2 LLC frame codec, and an LLC type 2
 (connection-oriented) link station.
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The 'application' the fake host binds the terminal to: a tiny
 line-oriented command screen.  Each instance serves one LU-LU session."""
 from __future__ import annotations

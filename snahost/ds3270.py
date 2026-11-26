@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Just enough of the 3270 data stream: build outbound screens, parse
 inbound AID/cursor/field data, and render a stream to text for logs/tests.
 EBCDIC is code page 037 (US/Canada)."""

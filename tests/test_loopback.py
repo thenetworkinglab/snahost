@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Loopback tests: a simulated PS/2 (PU 2.0 with one 3270 LU) talks to the
 fake host over an in-memory 'wire'.  Run:  python3 -m unittest -v
 """

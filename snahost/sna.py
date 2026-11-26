@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """SNA path information units as they flow between a boundary function and
 a type 2.0 peripheral node: FID2 transmission header, request/response
 header, request/response unit.  Plus XID decoding, BIND construction and
