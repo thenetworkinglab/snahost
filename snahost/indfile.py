@@ -245,16 +245,43 @@ def fetch_argv(dest: Optional[str], paths: List[str]) -> List[str]:
     return ["/bin/sh", "-c", script.replace("~/", "$HOME/")]
 
 
+def store_argv(dest: Optional[str], path: str, append: bool) -> List[str]:
+    """The command that writes stdin to the file (or appends to it)."""
+    q = ("~/" + _shquote(path[2:])) if path.startswith("~/") \
+        else _shquote(path)
+    script = "cat %s %s" % (">>" if append else ">", q)
+    if dest:
+        return ["ssh", "-o", "ControlPath=" + CONTROL_PATH,
+                "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+                dest, script]
+    return ["/bin/sh", "-c", script.replace("~/", "$HOME/")]
+
+
+def text_from_host(records: List[bytes]) -> bytes:
+    """ASCII transfers from the PC: CM sends the text as EBCDIC (it does
+    the translation itself).  Back to UTF-8 with Unix line ends; records
+    without line ends of their own are lines."""
+    text = b"".join(records).decode(EBCDIC, "replace")
+    if "\n" not in text and "\r" not in text and len(records) > 1:
+        text = "\n".join(r.decode(EBCDIC, "replace") for r in records)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if text and not text.endswith("\n"):
+        text += "\n"
+    return text.encode("utf-8")
+
+
 def _shquote(s: str) -> str:
     return "'" + s.replace("'", "'\\''") + "'"
 
 
 class Fetch:
-    """Runs fetch_argv() as the user in a thread; done/data/error."""
+    """Runs a command as the user in a thread: fetch_argv() with no input,
+    or store_argv() with the file on stdin.  done/data/error."""
 
     def __init__(self, argv: List[str],
-                 runner: Optional[Callable] = None):
-        self.argv = argv
+                 runner: Optional[Callable] = None,
+                 input: Optional[bytes] = None):
+        self.argv, self.input = argv, input
         self.done = False
         self.data: Optional[bytes] = None
         self.error = ""
@@ -263,7 +290,8 @@ class Fetch:
 
     def _run(self) -> None:
         try:
-            rc, out, err = self._runner(self.argv)
+            rc, out, err = (self._runner(self.argv) if self.input is None
+                            else self._runner(self.argv, self.input))
             if rc == 0 and len(out) <= MAX_FILE:
                 self.data = out
             elif rc == 0:
@@ -276,11 +304,12 @@ class Fetch:
         self.done = True
 
 
-def _run_as_user(argv: List[str]) -> Tuple[int, bytes, bytes]:
+def _run_as_user(argv: List[str], input: Optional[bytes] = None
+                 ) -> Tuple[int, bytes, bytes]:
     from .ptyproc import become, target_user, user_env
     user = target_user()
-    p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
-                       env=user_env(user), timeout=120,
+    p = subprocess.run(argv, input=input if input is not None else b"",
+                       capture_output=True, env=user_env(user), timeout=120,
                        preexec_fn=lambda: become(user))
     return p.returncode, p.stdout, p.stderr
 
@@ -388,8 +417,8 @@ class Transfer:
     def _ready(self) -> None:
         """CUT: the file is in hand (or not): start, or abort."""
         if self.fetch is None:
-            self._abort(SC_ABORT_FILE, "snahost: SEND to the host is not "
-                        "supported yet; only RECEIVE")
+            self._abort(SC_ABORT_FILE, "snahost: SEND is not supported in CUT "
+                        "mode; use DFT")
             return
         if not self.fetch.done:
             return
@@ -473,6 +502,34 @@ def dft_open(name: str) -> bytes:
             + name.encode("ascii"))
 
 
+def dft_open_put(name: str) -> bytes:
+    """Open for PC-to-host data, as the TSO host opens FT:DATA for a PUT
+    (direction 0001, record size X'3FEF')."""
+    return (bytes([0xD0, 0x00, 0x12, 0x01, 0x06, 0x01, 0x01, 0x04, 0x03,
+                   0x0A, 0x0A, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01,
+                   0x00, 0x50, 0x05, 0x52, 0x03, 0xF0, 0x08, 0x06, 0x27,
+                   0x04, 0x3F, 0xEF, 0x03, 0x09]) + name.encode("ascii"))
+
+
+def dft_get() -> List[bytes]:
+    """Set Cursor then Get: ask the PC for its next record."""
+    return [bytes([0xD0, 0x45, 0x11, 0x01, 0x05, 0x00, 0x06, 0x00, 0x09,
+                   0x05, 0x01, 0x03, 0x00]),
+            bytes([0xD0, 0x46, 0x11, 0x01, 0x04, 0x00, 0x80])]
+
+
+DFT_GET_REPLY, DFT_ERR_EOF = 0x4605, 0x2200
+
+
+def dft_get_data(data: bytes) -> Optional[bytes]:
+    """The record in the PC's Get reply: 88 len D0 46 05 63 06 rec(4)
+    C0 80 61 len+5 data."""
+    if len(data) < 17 or data[14] != 0x61:
+        return None
+    n = int.from_bytes(data[15:17], "big") - 5
+    return data[17:17 + n]
+
+
 def dft_insert(data: bytes) -> List[bytes]:
     return [bytes([0xD0, 0x47, 0x11, 0x01, 0x05, 0x00, 0x80, 0x00]),
             bytes([0xD0, 0x47, 0x04, 0xC0, 0x80, 0x61])
@@ -495,10 +552,13 @@ class DftTransfer(Transfer):
     """IND$FILE GET in DFT mode: each step is a Write Structured Field
     that the PC answers with an inbound structured field."""
 
-    def __init__(self, *a, **k):
-        super().__init__(*a, **k)
+    def __init__(self, cmd: Command, dest: Optional[str], *a, **k):
+        super().__init__(cmd, dest, *a, **k)
+        self.dest = dest
         self.records: List[bytes] = []
-        self.channel = "FT:DATA"
+        self.received: List[bytes] = []
+        self.store: Optional[Fetch] = None
+        self.runner = k.get("runner")
 
     @property
     def wants_query_reply(self) -> bool:
@@ -520,10 +580,30 @@ class DftTransfer(Transfer):
         self.state = "MSG_OPEN"
         self._send_wsf(dft_open("FT:MSG "))
 
+    def tick(self) -> None:
+        super().tick()
+        if self.state == "P_STORE" and self.store.done:
+            if self.store.error:
+                self.result = "cannot write %s: %s" % (
+                    self.target, self.store.error)
+                log.warning("%s: IND$FILE PUT: %s", self.name, self.result)
+                self.message = "TRANS00 snahost: %s" % self.result[:62]
+            else:
+                self.result = "%d bytes received" % self.size
+                log.info("%s: IND$FILE PUT %s (DFT): stored as %s, %s",
+                         self.name, self.cmd.name, self.target, self.result)
+                self.message = "TRANS03 File transfer complete"
+            self.state = "P_CLOSE"
+            self._send_wsf(dft_close())
+
     def _ready(self) -> None:
-        if self.fetch is None:
-            return self._abort(0, "snahost: SEND to the host is not "
-                               "supported yet; only RECEIVE")
+        if self.cmd.direction == "PUT":
+            self.target = self.cmd.paths()[0]
+            log.info("%s: IND$FILE PUT %s (DFT): to %s", self.name,
+                     self.cmd.name, self.target)
+            self.state = "P_OPEN"
+            self._send_wsf(dft_open_put("FT:DATA"))
+            return
         if not self.fetch.done:
             return
         if self.fetch.data is None:
@@ -545,6 +625,8 @@ class DftTransfer(Transfer):
         log.info("%s: IND$FILE (DFT): reply %s in state %s", self.name,
                  "%04X" % kind if kind is not None else data[:8].hex(),
                  self.state)
+        if self.state in ("P_OPEN", "P_GET"):
+            return self._put_reply(kind, data)
         if kind is None or kind & 0xFF == 0x08:            # error reply
             self.result = self.result or "error reply from the PC: %s" \
                 % data[:16].hex()
@@ -578,6 +660,47 @@ class DftTransfer(Transfer):
             self._send_wsf(dft_close())
         elif self.state == "MSG_CLOSE":
             self.finished = True
+        elif self.state == "P_CLOSE":
+            self.state = "MSG_OPEN"
+            self._send_wsf(dft_open("FT:MSG "))
+
+    def _put_reply(self, kind: Optional[int], data: bytes) -> None:
+        """SEND: after the Open, Get records until the PC says end of
+        file, then store them."""
+        if self.state == "P_OPEN" and kind == DFT_OPEN_ACK:
+            self.state = "P_GET"
+            self._send_wsf(*dft_get())
+            return
+        if self.state == "P_GET" and kind == DFT_GET_REPLY:
+            rec = dft_get_data(data)
+            if rec is not None:
+                self.received.append(rec)
+                self.size += len(rec)
+                if self.size > MAX_FILE:
+                    return self._put_failed("file is larger than %d bytes"
+                                            % MAX_FILE)
+                self._send_wsf(*dft_get())
+                return
+        if (self.state == "P_GET" and kind is not None and kind & 0xFF == 8
+                and data.find(DFT_ERR_EOF.to_bytes(2, "big"), 6) >= 0):
+            log.info("%s: IND$FILE PUT %s (DFT): end of file, %d bytes in "
+                     "%d records", self.name, self.cmd.name, self.size,
+                     len(self.received))
+            body = (b"".join(self.received) if self.cmd.binary
+                    else text_from_host(self.received))
+            self.state = "P_STORE"
+            self.store = Fetch(store_argv(self.dest, self.target,
+                                          "APPEND" in self.cmd.options),
+                               self.runner, input=body)
+            return
+        self._put_failed("unexpected reply from the PC: %s" % data[:16].hex())
+
+    def _put_failed(self, why: str) -> None:
+        self.result = why
+        log.warning("%s: IND$FILE PUT: %s", self.name, why)
+        self.message = "TRANS00 snahost: %s" % why[:62]
+        self.state = "P_CLOSE"
+        self._send_wsf(dft_close())
 
     def on_key(self, aid: str) -> None:
         if aid == "PF2" or (aid == "ENTER" and self.state not in self.PRE):

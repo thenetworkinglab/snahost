@@ -668,6 +668,170 @@ class GatewayTests(unittest.TestCase):
         self.assertIn("file transfer: 2307 bytes sent", rig.pc.screens[-1])
         self.assertFalse(rig.pc.host_may_send)
 
+    def _dft_pc(self, rig, upload=b"", record=1000):
+        """Answer the host's DFT fields as x3270's ft_dft.c does; returns
+        (opened channels, inserted message texts)."""
+        from snahost import indfile as f
+        pc = rig.pc
+        chans, msgs = [], []
+        state = {"rec": 0, "sent": 0}
+
+        def reply(body):
+            daf, oaf, odai = pc.lulu
+            ru = bytes([0x88]) + (len(body) + 2).to_bytes(2, "big") + body
+            pc.snf += 1
+            pc.link.send_data(PIU(TH(daf=oaf, oaf=daf, snf=pc.snf,
+                                     odai=odai),
+                                  RH(cat=sna.CAT_FMD, dr1=True, eri=True,
+                                     cdi=True), ru).encode())
+            pc.host_may_send = True
+
+        def answer(piu):
+            ru = bytes(pc.chain)
+            if ru[1:6] == bytes([0x00, 0x05, 0x01, 0xFF, 0x02]):  # query
+                daf, oaf, odai = pc.lulu
+                pc.snf += 1
+                pc.link.send_data(PIU(TH(daf=oaf, oaf=daf, snf=pc.snf,
+                                         odai=odai),
+                                      RH(cat=sna.CAT_FMD, dr1=True,
+                                         eri=True, cdi=True),
+                                      pc.query_reply).encode())
+                pc.host_may_send = True
+                return
+            self.assertEqual(ru[1:7], f.DFT_PREFIX)
+            i, out = 7, None
+            while i < len(ru):
+                n = int.from_bytes(ru[i:i + 2], "big")
+                body = ru[i + 2:i + n]
+                t = int.from_bytes(body[1:3], "big")
+                if t == f.DFT_OPEN:
+                    chans.append(body[body.index(b"\x03\x09") + 2:]
+                                 .decode("ascii"))
+                    out = bytes([0xD0, 0x00, 0x09])
+                elif t == f.DFT_DATA_INSERT:
+                    msgs.append(body[8:])
+                    state["rec"] += 1
+                    out = (bytes([0xD0, 0x47, 0x05, 0x63, 0x06])
+                           + state["rec"].to_bytes(4, "big"))
+                elif t == 0x4611:                         # Get
+                    part = upload[state["sent"]:state["sent"] + record]
+                    if not part:
+                        out = bytes([0xD0, 0x46, 0x08, 0x69, 0x04,
+                                     0x22, 0x00])
+                    else:
+                        state["sent"] += len(part)
+                        state["rec"] += 1
+                        out = (bytes([0xD0, 0x46, 0x05, 0x63, 0x06])
+                               + state["rec"].to_bytes(4, "big")
+                               + bytes([0xC0, 0x80, 0x61])
+                               + (len(part) + 5).to_bytes(2, "big") + part)
+                elif t == f.DFT_CLOSE:
+                    out = bytes([0xD0, 0x41, 0x09])
+                i += n
+            reply(out)
+        pc._answer_query = answer
+        return chans, msgs
+
+    def _run_xfer(self, rig, command):
+        rig.enter(command)
+        for _ in range(100):
+            time.sleep(0.01)
+            rig.advance(0.2)
+            if rig.app.xfer is None:
+                break
+        self.assertIsNone(rig.app.xfer)
+        rig.advance(1.0)
+
+    def test_ind_file_put_dft(self):
+        upload = bytes(range(256)) * 9 + b"tail"        # 2308 bytes
+        stored = []
+
+        def runner(argv, input=None):
+            stored.append((argv, input))
+            return 0, b"", b""
+        rig = self.connect(term=TermConfig(fetch=runner))
+        chans, msgs = self._dft_pc(rig, upload)
+        self._run_xfer(rig, "IND$FILE PUT '~/OS2_APP/SRC/HELLO.C' BINARY")
+        argv, body = stored[0]
+        self.assertEqual(body, upload)
+        self.assertEqual(argv[-1], "cat > ~/'os2_app/src/hello.c'")
+        self.assertEqual(argv[-2], "user@devbox")
+        self.assertEqual(chans, ["FT:DATA", "FT:MSG "])
+        self.assertEqual(msgs, [b"TRANS03 File transfer complete"])
+        self.assertIn("file transfer: 2308 bytes received",
+                      rig.pc.screens[-1])
+        self.assertFalse(rig.pc.host_may_send)
+
+    def test_ind_file_put_ascii_append_and_write_error(self):
+        stored = []
+
+        def runner(argv, input=None):
+            stored.append((argv, input))
+            return 1, b"", b"Permission denied"
+        rig = self.connect(term=TermConfig(fetch=runner))
+        text = "line one\r\nline two\r\n".encode("cp037")
+        chans, msgs = self._dft_pc(rig, text, record=7)
+        self._run_xfer(rig, "IND$FILE PUT 'NOTES.TXT' ASCII CRLF APPEND")
+        argv, body = stored[0]
+        self.assertEqual(body, b"line one\nline two\n")
+        self.assertEqual(argv[-1], "cat >> 'notes.txt'")
+        self.assertTrue(msgs[0].startswith(b"TRANS00 snahost: cannot write"))
+        self.assertIn("Permission denied", rig.pc.screens[-1])
+
+    def test_text_from_host_records_without_line_ends(self):
+        from snahost import indfile as f
+        recs = [s.encode("cp037") for s in ("int main()", "{", "}")]
+        self.assertEqual(f.text_from_host(recs), b"int main()\n{\n}\n")
+
+    def test_scrollback(self):
+        rig = self.connect()
+        rig.output(b"".join(b"line %d\r\n" % i for i in range(60)))
+        self.assertEqual(len(rig.app.vt.history), 60 - 21)  # 22 rows, 1 blank
+        rig.pc.press(0xC7)                              # PF19: back a page
+        rig.pump()
+        rig.advance(1.0)
+        scr = rig.pc.screens[-1].split("\n")
+        self.assertEqual(scr[0].strip(), "line 19")
+        self.assertIn("Scrollback: lines 20-41 of 61", rig.pc.screens[-1])
+        self.assertEqual(rig.procs[0].written, [])      # nothing sent
+        rig.pc.press(0xC7)
+        rig.pump()
+        rig.advance(1.0)
+        self.assertEqual(rig.pc.screens[-1].split("\n")[0].strip(), "line 0")
+        rig.app.on_output(b"more\r\n")               # output meanwhile
+        rig.pc.press(0xC8)                              # PF20: forward
+        rig.pump()
+        rig.advance(1.0)
+        self.assertEqual(rig.pc.screens[-1].split("\n")[0].strip(),
+                         "line 20")
+        rig.enter("ls")                                 # any key: live
+        rig.advance(1.0)
+        self.assertEqual(rig.app.scroll, 0)
+        self.assertEqual(rig.procs[0].written, [b"ls", b"\r"])
+        self.assertNotIn("Scrollback", rig.pc.screens[-1])
+        self.assertIn("more", rig.pc.screens[-1])
+
+    def test_scrollback_empty_and_key_help_pages(self):
+        rig = self.connect()
+        rig.pc.press(0xC7)
+        rig.pump()
+        rig.advance(1.0)
+        self.assertIn("nothing has scrolled off yet", rig.pc.screens[-1])
+        rig.pc.press(0xF1)                              # PF1: page 2
+        rig.pump()
+        rig.advance(1.0)
+        self.assertIn("PF19/20=Scroll", rig.pc.screens[-1])
+        for _ in range(2):                              # info, then keys
+            rig.pc.press(0xF1)
+            rig.pump()
+            rig.advance(1.0)
+        self.assertIn("13=Watch", rig.pc.screens[-1])
+
+    def test_alt_screen_lines_are_not_history(self):
+        t = vt.Terminal(22, 80)
+        t.feed(b"\x1b[?1049h" + b"x\r\n" * 50 + b"\x1b[?1049l")
+        self.assertEqual(len(t.history), 0)
+
     def test_ind_file_missing_file_aborts(self):
         rig = self.connect(term=TermConfig(
             xfer_mode="cut",

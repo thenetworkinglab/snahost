@@ -193,9 +193,10 @@ status line, and row 24 is the `===>` input line.
 | PF10 / PF11 | Left / Right |
 | PF12 | the typed letters as Ctrl keys: `x` then PF12 is Ctrl-X |
 | PF13 | like ENTER, then watch: keep updating until Attn |
+| PF19 / PF20 | scrollback: a page back / forward (any other key returns) |
 | PA1 | Ctrl-C |
 | PA2, CLEAR | redraw the screen |
-| PF1 | toggle the status line: key help or session details |
+| PF1 | the status line: key help, more keys, session details |
 | Attn | nothing sent; unlocks the keyboard while output is still coming |
 
 On OS/2 1.3 CM's default keyboard, PA1 is Alt+Insert and Attn is Esc.
@@ -209,6 +210,13 @@ after that waits for your next key; PA2 shows it. The Attn key (CM sends
 it as an SNA SIGNAL) unlocks the keyboard at once, so you can type, or
 press PF3 for Esc, while a program is still busy. `--term-hold SECONDS`
 unlocks it after that long even while output keeps coming.
+
+**Scrollback (PF19/PF20).** Lines that scroll off the top of the
+terminal are kept (the last 2000). PF19 (Shift+F7 on CM) looks back a
+page of 20 lines and PF20 forward; the status line says where you are.
+Output that arrives meanwhile doesn't move the view. Any other key goes
+back to the live screen and does what it normally does. Full-screen
+programs on the alternate screen (vim, top, less) add nothing to it.
 
 **Watch (PF13).** Programs that redraw on a timer, such as `top`, pause
 between frames for longer than that half second, so normally the
@@ -277,7 +285,18 @@ takes well under a second.
   (untested so far).
 - Without a destination (a `--term-cmd` with no `{dest}`), the file is
   read from the Mac, as the sudo user.
-- `SEND` (PC to host) is not supported yet; it is refused with a message.
+- `SEND` works the same way the other round:
+
+  ```
+  SEND C:\HELLO.C A:'~/os2_app/src/hello.c' ASCII CRLF
+  ```
+
+  snahost opens `FT:DATA` for input, asks CM for record after record
+  (Set Cursor + Get) until CM reports end of file, then writes the file
+  with `cat >` (or `cat >>` for `APPEND`) through the same ssh
+  connection. With `ASCII`, CM has already turned the text into EBCDIC,
+  so snahost turns it back into UTF-8 with Unix line ends. The lower-case
+  path is used.
 - Each screen is laid out as real hosts write it (the VM/370 host in
   x3270's test traces, and the MVS 3.8 IND$FILE): the frame from position
   0, a four-byte unprotected field at 1914 with the cursor in it, and a
@@ -416,7 +435,6 @@ made that day. The current version is in `snahost/__init__.py`, and
 
 ## Possible next steps
 
-- `IND$FILE` SEND (PC to host), the other half of the file transfer.
 
 - Add the PS/2 Model 55SX as a second PU, with both machines logged on at
   once.

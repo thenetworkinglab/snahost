@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import codecs
 import unicodedata
-from typing import List, NamedTuple, Optional, Set, Tuple, Union
+from collections import deque
+from typing import Deque, List, NamedTuple, Optional, Set, Tuple, Union
 
 Color = Union[None, int, Tuple[int, int, int]]
 
@@ -52,8 +53,13 @@ def char_width(ch: str) -> int:
 
 
 class Terminal:
+    HISTORY = 2000                       # scrollback lines kept
+
     def __init__(self, rows: int = 24, cols: int = 80):
         self.rows, self.cols = rows, cols
+        # lines that scrolled off the top of the main screen, oldest first
+        self.history: Deque[list] = deque(maxlen=self.HISTORY)
+        self.history_total = 0               # lines ever added to history
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.replies = bytearray()
         self.bell = False
@@ -230,7 +236,10 @@ class Terminal:
         top = self.top if top is None else top
         n = min(n, self.bottom - top + 1)
         for _ in range(n):
-            del self.buf[top]
+            gone = self.buf.pop(top)
+            if top == 0 and self.alt is None:       # off the main screen
+                self.history.append(gone)
+                self.history_total += 1
             self.buf.insert(self.bottom, [self._blank()] * self.cols)
         self.dirty.update(range(top, self.bottom + 1))
 

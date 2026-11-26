@@ -56,8 +56,11 @@ ANSI16 = {0: None, 1: RED, 2: GREEN, 3: YELLOW, 4: BLUE, 5: PINK,
           12: BLUE, 13: PINK, 14: TURQUOISE, 15: WHITE}
 
 WATCH_MSG = "Watching: the keyboard stays locked until you press Attn (Esc)."
-KEY_HELP = ("PF3=Esc 4=Tab 5=BkTab 7/8=Up/Dn 10/11=Lt/Rt 12=Ctrl 13=Watch "
-            "PA1=^C PA2=Redraw")
+KEY_HELP = ("PF1=More 3=Esc 4=Tab 5=BkTab 7/8=Up/Dn 10/11=Lt/Rt 12=Ctrl "
+            "13=Watch PA1=^C")
+KEY_HELP2 = ("PF19/20=Scroll back/fwd  PF2=No Return  PF6=Ctrl-D  PF9=BkSp  "
+             "PA2=Redraw")
+SCROLL_PAGE = 20                      # lines per PF19/PF20
 
 
 def ctrl_keys(text: str) -> bytes:
@@ -222,11 +225,13 @@ def map_attr(a: vt.Attr) -> Tuple[int, int]:
     return fg, HL_DEFAULT
 
 
-def row_stream(t: vt.Terminal, r: int, ge: bool = False) -> bytes:
-    """Write orders for one terminal row: SBA, then runs of characters with
-    Set Attribute orders where colour or highlight change; trailing
-    blanks become one Repeat to Address."""
-    row = t.buf[r]
+def row_stream(t: vt.Terminal, r: int, ge: bool = False,
+               row: Optional[list] = None) -> bytes:
+    """Write orders for one terminal row (t.buf[r], or `row` drawn at row
+    r): SBA, then runs of characters with Set Attribute orders where
+    colour or highlight change; trailing blanks become one Repeat to
+    Address."""
+    row = t.buf[r] if row is None else row
     cells = []
     for ch, a in row:
         if ch == "" or a.hidden:
@@ -338,6 +343,8 @@ class TermApp:
         self.clear_input = False
         self.input_hidden = False
         self.watching = False        # PF13: keep the direction until Attn
+        self.scroll = 0              # PF19/PF20: lines back from live
+        self.seen_total = 0          # vt.history_total the view was set at
         self.xfer: Optional[indfile.Transfer] = None   # IND$FILE running
         self.closed = False
         self.ended_shown = False
@@ -459,9 +466,15 @@ class TermApp:
             self.status_dirty = True        # show why first, then log off
             return None, False
         if name == "PF1":
-            self.status_mode = "info" if self.status_mode == "keys" else "keys"
+            self.status_mode = {"keys": "keys2", "keys2": "info"}.get(
+                self.status_mode, "keys")
             self.status_dirty = True
             return None, False
+        if name in ("PF19", "PF20"):
+            self._scroll_by(SCROLL_PAGE if name == "PF19" else -SCROLL_PAGE)
+            return None, False
+        if self.scroll:                    # any other key: back to live
+            self._scroll_by(-self.scroll)
         if self.state == "ASK":
             if name == "PF3":
                 return None, True
@@ -521,6 +534,43 @@ class TermApp:
         self.status_msg = "snahost: file transfer: %s" % result
         self.status_dirty = True
         self.need_full = True
+
+    def _scroll_by(self, n: int) -> None:
+        """PF19/PF20: look back through the lines that scrolled off the
+        top.  self.scroll is how many lines back from live the view is."""
+        self._keep_view()
+        if n > 0 and not self.vt.history:
+            self.status_msg = "snahost: nothing has scrolled off yet"
+            self.status_dirty = True
+            return
+        new = max(0, min(len(self.vt.history), self.scroll + n))
+        if new != self.scroll:
+            self.scroll = new
+            self.need_full = True
+        self.seen_total = self.vt.history_total
+        if self.scroll:
+            first = len(self.vt.history) - self.scroll + 1
+            self.status_msg = ("Scrollback: lines %d-%d of %d   PF19=back "
+                               "PF20=fwd, other keys return" % (
+                                   first, first + TROWS - 1,
+                                   len(self.vt.history) + TROWS))
+        elif self.status_msg.startswith("Scrollback"):
+            self.status_msg = ""
+        self.status_dirty = True
+
+    def _keep_view(self) -> None:
+        """Output that scrolls more lines into history while you look
+        back would slide the view; move back with it instead."""
+        if self.scroll:
+            grown = self.vt.history_total - self.seen_total
+            self.scroll = min(len(self.vt.history), self.scroll + grown)
+        self.seen_total = self.vt.history_total
+
+    def _view_row(self, r: int) -> list:
+        """Row r of what the screen shows while scrolled back."""
+        h = self.vt.history
+        i = len(h) - self.scroll + r
+        return h[i] if i < len(h) else self.vt.buf[i - len(h)]
 
     def _input_text(self, inb: ds3270.Inbound) -> str:
         for addr, t in inb.fields:
@@ -643,8 +693,13 @@ class TermApp:
         rows = range(TROWS) if full else sorted(self.vt.take_dirty())
         if full:
             self.vt.take_dirty()
+        self._keep_view()
+        if self.scroll:                    # scrolled back: show the view,
+            self.vt.take_dirty()           # not the live rows
+            rows = range(TROWS) if full else []
         for r in rows:
-            out += row_stream(self.vt, r, self.use_ge)
+            out += row_stream(self.vt, r, self.use_ge,
+                              self._view_row(r) if self.scroll else None)
         hidden = bool(self.proc is not None and self.state == "RUN"
                       and self.proc.echo_off())
         if full:
@@ -683,6 +738,8 @@ class TermApp:
     def _status(self) -> bytes:
         if self.status_msg:
             text = self.status_msg
+        elif self.status_mode == "keys2":
+            text = KEY_HELP2
         elif self.status_mode == "info":
             text = "%s %s  %dx%d  %s  PF1=keys" % (
                 self.applid, self.dest or " ".join(self.cfg.command),

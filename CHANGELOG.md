@@ -30,8 +30,7 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
     trace in x3270's tests and the MVS 3.8 IND$FILE. A Read Partition
     Query goes first, as real hosts send. `--xfer-mode dft` does the same
     GET with DFT structured fields (Open FT:DATA, Insert, Close, then
-    TRANS03 on FT:MSG), as x3270's TSO trace shows. SEND is refused for
-    now. **Works with OS/2 1.3 CM in DFT mode** (the default): CM
+    TRANS03 on FT:MSG), as x3270's TSO trace shows. **Works with OS/2 1.3 CM in DFT mode** (the default): CM
     ignores CUT frames, and its Query Reply lists no DDM, but it answers
     DFT structured fields. The FT:MSG message goes in ASCII.
   - Ending a session always ends its program: SIGHUP to the program's
@@ -44,6 +43,15 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
     the Query Reply shows GE; `--term-ge auto|on|off`. Without GE, big
     blocks are drawn as solid reverse-video cells, so Claude Code's logo
     no longer shows as `|?###?|`.
+  - **IND$FILE SEND (CM's SEND, PC to host), DFT mode:** Open FT:DATA for
+    input, Set Cursor + Get until CM reports end of file, then the file
+    is written through the gateway's ssh connection (`cat >`, or `cat >>`
+    for APPEND). ASCII transfers arrive as EBCDIC and are stored as UTF-8
+    with Unix line ends. Open and Get match x3270's TSO trace byte for
+    byte. Not yet tried on the PS/2.
+  - **Scrollback:** PF19/PF20 page back and forward through the last
+    2000 lines that scrolled off the top; any other key returns. PF1 now
+    cycles through two pages of key help and the session details.
   - PF13 is a watch key: like ENTER, but the screen keeps updating
     (`top`, a long build) until Attn. PF13 to PF24 now have names in the
     log. PF2 is no longer listed on the status line, to make room.
