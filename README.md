@@ -251,6 +251,56 @@ remote side then ends as any dropped ssh session does. To be able to pick
 up where you left off instead, run the remote program under tmux, for
 example `--term-cmd "ssh -t {dest} tmux new -A -s main"`.
 
+### File transfer (IND$FILE)
+
+While logged on to the gateway, CM's `RECEIVE` command fetches a file from
+the machine you are connected to. From an OS/2 command prompt:
+
+```
+RECEIVE C:\HELLOPM.EXE A:'~/os2_app/build/hellopm.exe' BINARY
+```
+
+`A:` is the 3270 session's letter. CM types the matching
+`IND$FILE GET ...` command into the gateway's input line (TSO style, all
+upper case). The gateway keeps it away from the program, reads the file
+with `cat` through the gateway's own ssh connection (its ssh opens a
+shared connection socket, `~/.ssh/snahost-%C`, so there is no second
+login), and sends it in DFT mode: after a Read Partition Query, as real
+hosts send, it opens `FT:DATA`, inserts the file 1 KB at a time, closes
+it, then opens `FT:MSG` and inserts `TRANS03 File transfer complete` (in
+ASCII), which CM shows as the result. TSO names are upper case, so the
+lower-case path is tried first, then the name as typed. A 2 KB program
+takes well under a second.
+
+- `BINARY` sends the file as it is. `ASCII CRLF` sends a text file
+  converted to EBCDIC with CR LF line ends, for CM to convert back
+  (untested so far).
+- Without a destination (a `--term-cmd` with no `{dest}`), the file is
+  read from the Mac, as the sudo user.
+- `SEND` (PC to host) is not supported yet; it is refused with a message.
+- Each screen is laid out as real hosts write it (the VM/370 host in
+  x3270's test traces, and the MVS 3.8 IND$FILE): the frame from position
+  0, a four-byte unprotected field at 1914 with the cursor in it, and a
+  non-display skip attribute at 1919 that hides the frame. CM ignores a
+  frame without that small field and cursor; x3270 doesn't mind.
+- Before the first frame snahost sends a Read Partition Query, as the
+  real hosts in x3270's traces do right after the IND$FILE command, and
+  waits for CM's Query Reply.
+- OS/2 1.3 CM uses DFT although its Query Reply lists no DDM, and it
+  ignores CUT-mode frames (RECEIVE gives up with TRANS010).
+  `--xfer-mode cut` still offers CUT, laid out as real hosts write it
+  (the VM/370 host in x3270's traces, and the MVS 3.8 IND$FILE), for
+  other clients.
+- For experiments: `--xfer-delay`, `--xfer-write write` (plain Writes),
+  `--xfer-pad 100` (null-pad frames as the VM/370 host does),
+  `--xfer-eb` (end the SNA bracket after each frame) and
+  `--xfer-no-query`.
+- If CM stops answering for 10 seconds (it answers each screen within a
+  fraction of a second, and gives up itself with TRANS010), the next key
+  on the 3270 abandons the transfer and brings the terminal back.
+- CUT mode is the only method CM 1.3 offers here (its Query Reply has no
+  DFT). Each screen carries about 1 to 1.5 KB of the file.
+
 ## OS/2 1.3 EE setup
 
 1. **Adapter and protocol.** The stack is `PROTMAN` + an NDIS MAC driver
@@ -302,8 +352,14 @@ Learned on the first night with a PS/2 Model 70, in this order:
    - Graphic escape into a second character set, LCID `F1`: CGCSGID
      963/310, the APL character set, which includes box-drawing
      characters.
-   - No DDM query reply, so no DFT file transfer. `IND$FILE` transfers
-     would have to use the older screen-based (CUT) method.
+   - No DDM query reply. That turned out not to mean what it seemed: see
+     the next item.
+8. **File transfer is DFT, despite the Query Reply.** CM's `RECEIVE`
+   ignores CUT-mode frames, even laid out exactly as real hosts write
+   them, and gives up with TRANS010 ("host has not responded"). It does
+   answer DFT structured fields (Open `FT:DATA`, Insert, Close), and
+   shows the closing `FT:MSG` text as the result only if it is in ASCII;
+   in EBCDIC it prints junk under TRANS124.
 
 ## Troubleshooting
 
@@ -337,6 +393,7 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `snahost/vt.py` | VT100/xterm screen emulator |
 | `snahost/termapp.py` | the 3270-to-terminal converter (layout, keys, colours, direction) |
 | `snahost/ptyproc.py` | the program on a pseudo-terminal, run as the sudo user |
+| `snahost/indfile.py` | IND$FILE file transfer, host side, CUT mode (GET) |
 | `snahost/host.py` | the host: XID negotiation, PU and LU session state machines |
 | `snahost/app.py` | the demo application (HELP, TIME, WHO, ECHO, CLEAR, LOGOFF) |
 | `tests/test_loopback.py` | a simulated PS/2 that exercises the whole stack |
@@ -359,9 +416,7 @@ made that day. The current version is in `snahost/__init__.py`, and
 
 ## Possible next steps
 
-- `IND$FILE` file transfer, to bring files built on the remote machine
-  back to OS/2. CM 1.3 offers no DFT, so it has to be the screen-based
-  CUT method.
+- `IND$FILE` SEND (PC to host), the other half of the file transfer.
 
 - Add the PS/2 Model 55SX as a second PU, with both machines logged on at
   once.

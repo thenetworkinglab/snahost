@@ -29,7 +29,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import ds3270, vt
+from . import ds3270, indfile, vt
 from .ds3270 import A_HIGH, A_NODISP, A_PROT, IC, RA, SBA, SF, enc_addr, enc_attr
 
 log = logging.getLogger("snahost")
@@ -285,6 +285,13 @@ class TermConfig:
     cr_delay: float = 0.05                # gap between text and its Return
     spawn: Optional[Callable] = None      # (argv, rows, cols, term) -> process
     ge: str = "auto"                      # box drawing via GE: auto|on|off
+    fetch: Optional[Callable] = None      # IND$FILE file reader (tests)
+    xfer_delay: Optional[float] = None    # wait before the first frame
+    xfer_erase: bool = True               # frames as Erase/Write, or Write
+    xfer_pad: int = 0                     # null-pad frames to this length
+    xfer_eb: bool = False                 # end the bracket after each frame
+    xfer_query: bool = True               # Read Partition Query first
+    xfer_mode: str = "dft"                # dft (OS/2 1.3 CM) | cut
 
     @staticmethod
     def parse_command(s: str) -> List[str]:
@@ -294,7 +301,15 @@ class TermConfig:
         return any("{dest}" in a for a in self.command) and not self.dest
 
     def argv(self, dest: Optional[str]) -> List[str]:
-        return [a.replace("{dest}", dest or "") for a in self.command]
+        """The command line.  An ssh command also opens a shared
+        connection socket, which file transfer (IND$FILE) reuses so the
+        user doesn't log in a second time."""
+        argv = [a.replace("{dest}", dest or "") for a in self.command]
+        if argv and argv[0] == "ssh":
+            argv[1:1] = ["-o", "ControlMaster=auto",
+                         "-o", "ControlPath=" + indfile.CONTROL_PATH,
+                         "-o", "ControlPersist=no"]
+        return argv
 
 
 class TermApp:
@@ -323,6 +338,7 @@ class TermApp:
         self.clear_input = False
         self.input_hidden = False
         self.watching = False        # PF13: keep the direction until Attn
+        self.xfer: Optional[indfile.Transfer] = None   # IND$FILE running
         self.closed = False
         self.ended_shown = False
 
@@ -416,8 +432,24 @@ class TermApp:
         if text:
             self.clear_input = True
         name = inb.aid_name
+        if self.xfer is not None and self.xfer.unanswered():
+            log.warning("%s: IND$FILE: CM stopped answering; transfer "
+                        "abandoned, back to the terminal", self.port.name)
+            self.xfer.result = "abandoned (CM did not answer)"
+            self._xfer_done()
+            return None, False
+        if self.xfer is not None:                       # CM's frame replies
+            self.xfer.on_key(name)
+            if self.xfer.finished:
+                self._xfer_done()
+            return None, False
         if name != "PF13":
             self._watch(False)
+        if self.status_msg.startswith("snahost:"):     # a one-off notice
+            self.status_msg = ""
+            self.status_dirty = True
+        if self._is_ind_file(inb, text):
+            return self._ind_file(inb, text)
         if name in ("CLEAR", "PA2"):
             self.need_full = True
             return None, False
@@ -449,6 +481,46 @@ class TermApp:
             self.pending_keys.append((now + i * self.cfg.cr_delay, k))
         self._feed_keys(now)
         return None, False
+
+    @staticmethod
+    def _is_ind_file(inb: ds3270.Inbound, text: str) -> bool:
+        """CM's file transfer (SEND/RECEIVE) types an IND$FILE command, as
+        at a mainframe's READY prompt, and presses ENTER."""
+        texts = [text] + [t for _, t in inb.fields]
+        return any(t.strip().upper().startswith("IND$FILE") for t in texts)
+
+    def _ind_file(self, inb: ds3270.Inbound, text: str):
+        """CM's SEND/RECEIVE: run the transfer on this screen, keeping the
+        command away from the program."""
+        log.info("%s: IND$FILE from %s, cursor=%s, input %r",
+                 self.port.name, inb.aid_name, inb.cursor, text)
+        cmd = None
+        for t in [text] + [t for _, t in inb.fields]:
+            cmd = cmd or indfile.parse_command(t)
+        if cmd is None or self.state != "RUN":
+            for addr, t in inb.fields:
+                log.info("%s:   field at %s: %r", self.port.name, addr, t)
+            self.status_msg = "snahost: not an IND$FILE command I understand"
+            self.status_dirty = True
+            return None, False
+        self.clear_input = True
+        kind = (indfile.DftTransfer if self.cfg.xfer_mode == "dft"
+                else indfile.Transfer)
+        self.xfer = kind(
+            cmd, self.dest,
+            lambda st: self.port.send_3270(st, cd=True, eb=self.cfg.xfer_eb),
+            self.port.name, runner=self.cfg.fetch, clock=self.port.clock,
+            start_delay=self.cfg.xfer_delay, erase=self.cfg.xfer_erase,
+            pad=self.cfg.xfer_pad, query=self.cfg.xfer_query)
+        return None, False
+
+    def _xfer_done(self) -> None:
+        """Back to the terminal: redraw it all once CM has the last frame."""
+        result = self.xfer.result
+        self.xfer = None
+        self.status_msg = "snahost: file transfer: %s" % result
+        self.status_dirty = True
+        self.need_full = True
 
     def _input_text(self, inb: ds3270.Inbound) -> str:
         for addr, t in inb.fields:
@@ -506,6 +578,10 @@ class TermApp:
 
     def on_signal(self) -> None:
         """The Attn key: give the keyboard back now."""
+        if self.xfer is not None:
+            log.info("%s: SIGNAL (Attn) during a file transfer: ignored",
+                     self.port.name)
+            return
         log.info("%s: SIGNAL (Attn): unlocking the keyboard", self.port.name)
         self._watch(False)
         if self.port.has_direction:
@@ -528,6 +604,9 @@ class TermApp:
         self._feed_keys(now)
         if self.proc is not None:
             self.proc.flush()
+        if self.xfer is not None:          # the screen belongs to IND$FILE
+            self.xfer.tick()
+            return
         dirty = bool(self.vt.dirty) or self.need_full or self.status_dirty
         if self.port.has_direction and self.watching:
             if dirty and now - self.last_send >= self.cfg.interval:

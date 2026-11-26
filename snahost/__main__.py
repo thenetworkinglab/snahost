@@ -89,6 +89,26 @@ def main(argv=None) -> int:
                    help="draw box lines and blocks with the 3270 APL "
                    "character set (Graphic Escape): auto (default) when "
                    "--query shows the terminal has it")
+    g.add_argument("--xfer-delay", type=float, default=None,
+                   metavar="SECONDS",
+                   help="IND$FILE: wait this long before answering CM's "
+                   "command (default 0.2)")
+    g.add_argument("--xfer-write", choices=["erase", "write"],
+                   default="erase",
+                   help="IND$FILE: send each frame as an Erase/Write "
+                   "(default) or a plain Write")
+    g.add_argument("--xfer-pad", type=int, default=0, metavar="N",
+                   help="IND$FILE: pad short frames with nulls to N "
+                   "positions (the VM/370 host uses 100)")
+    g.add_argument("--xfer-eb", action="store_true",
+                   help="IND$FILE: end the SNA bracket after each frame "
+                   "instead of only passing the direction")
+    g.add_argument("--xfer-mode", choices=["dft", "cut"], default="dft",
+                   help="IND$FILE: DFT (structured fields, default; what "
+                   "OS/2 1.3 CM uses) or CUT (screens)")
+    g.add_argument("--xfer-no-query", action="store_true",
+                   help="IND$FILE: skip the Read Partition Query real "
+                   "hosts send before the first frame")
     g.add_argument("--term-hold", type=float, default=0.0, metavar="SECONDS",
                    help="give the keyboard back after this long even while "
                    "output is still flowing (default 0 = never)")
@@ -140,7 +160,11 @@ def main(argv=None) -> int:
     if a.ssh or a.term_cmd or a.ssh_dest:
         cfg.term = TermConfig(dest=a.ssh_dest, term=a.term_type,
                               flow=a.term_flow, max_hold=a.term_hold,
-                              ge=a.term_ge)
+                              ge=a.term_ge, xfer_delay=a.xfer_delay,
+                              xfer_erase=a.xfer_write == "erase",
+                              xfer_pad=a.xfer_pad, xfer_eb=a.xfer_eb,
+                              xfer_query=not a.xfer_no_query,
+                              xfer_mode=a.xfer_mode)
         if a.term_cmd:
             cfg.term.command = TermConfig.parse_command(a.term_cmd)
         cfg.term_applid = a.ssh_applid.upper()

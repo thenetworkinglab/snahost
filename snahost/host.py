@@ -386,14 +386,17 @@ class LuSession:
         if hasattr(self.app, "on_out_of_turn"):
             self.app.on_out_of_turn()
 
-    def send_3270(self, stream: bytes, cd: bool = True) -> None:
+    def send_3270(self, stream: bytes, cd: bool = True,
+                  eb: bool = False) -> None:
+        """eb: end the bracket instead of passing the direction (the
+        terminal then begins the next one)."""
         if self.pu.host.cfg.show_screens:
             log.info("%s screen out:\n%s", self.name, ds3270.render(stream))
         daf, oaf, odai = self.lulu
-        self.pu.send_chain(daf, oaf, stream, bb=self.need_bb, cd=cd,
-                           odai=odai)
-        self.need_bb = False
-        if cd:
+        self.pu.send_chain(daf, oaf, stream, bb=self.need_bb,
+                           cd=cd and not eb, eb=eb, odai=odai)
+        self.need_bb = eb
+        if cd or eb:
             self.direction_ours = False
 
     def on_lulu_request(self, req: PIU) -> None:
@@ -419,6 +422,8 @@ class LuSession:
             return
         if req.rh.wants_response:
             self.pu.send(sna.positive_response(req))
+        if req.rh.bbi:
+            self.need_bb = False         # the terminal began the bracket
         if req.rh.ebi:
             self.need_bb = True
         if req.rh.cdi:
@@ -429,6 +434,15 @@ class LuSession:
         if not req.rh.eci:
             return                       # wait for the rest of the chain
         if self.chain[:1] == bytes([query.AID_SF]):
+            xfer = getattr(self.app, "xfer", None)
+            if xfer is not None and xfer.wants_query_reply:
+                xfer.on_query_reply(bytes(self.chain))     # IND$FILE's
+                self._xfer_check()
+                return
+            if xfer is not None and getattr(xfer, "wants_sf", False):
+                xfer.on_sf(bytes(self.chain))              # DFT replies
+                self._xfer_check()
+                return
             self._on_query_reply(bytes(self.chain))
             return
         inb = ds3270.parse_inbound(bytes(self.chain))
@@ -443,6 +457,11 @@ class LuSession:
             self.send_3270(out)
         if logoff:
             self.unbind()
+
+    def _xfer_check(self) -> None:
+        if self.app is not None and self.app.xfer is not None \
+                and self.app.xfer.finished:
+            self.app._xfer_done()
 
     def unbind(self) -> None:
         if self.state in ("DATA", "SDT_SENT", "BIND_SENT"):
@@ -538,7 +557,7 @@ class PuSession:
         self.send(piu)
 
     def send_chain(self, daf: int, oaf: int, data: bytes, bb: bool = False,
-                   cd: bool = False, odai: bool = False,
+                   cd: bool = False, odai: bool = False, eb: bool = False,
                    on_rsp: Optional[Callable[[PIU], None]] = None) -> None:
         """FMD data as an RU chain no element of which exceeds MAX_RU
         (the BIND's RUSIZES 85 = 8 * 2**5 = 256 bytes)."""
@@ -547,7 +566,7 @@ class PuSession:
         for n, ru in enumerate(pieces):
             first, last = n == 0, n == len(pieces) - 1
             rh = RH(cat=sna.CAT_FMD, dr1=True, eri=True, bci=first, eci=last,
-                    bbi=bb and first, cdi=cd and last)
+                    bbi=bb and first, cdi=cd and last, ebi=eb and last)
             self.send_request(daf, oaf, rh, ru, odai=odai,
                               on_rsp=on_rsp if last else None)
 

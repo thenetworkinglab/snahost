@@ -34,25 +34,40 @@ def target_user() -> Optional[pwd.struct_passwd]:
     return pwd.getpwuid(int(uid))
 
 
+def user_env(user: Optional[pwd.struct_passwd]) -> Dict[str, str]:
+    """The environment a program run for the user gets: their HOME and
+    names, PATH, LANG and (when sudo kept it) their ssh-agent."""
+    env = {"LANG": os.environ.get("LANG") or "en_US.UTF-8",
+           "PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")}
+    if user is not None:
+        env.update(HOME=user.pw_dir, USER=user.pw_name,
+                   LOGNAME=user.pw_name, SHELL=user.pw_shell)
+        if "SSH_AUTH_SOCK" in os.environ:        # sudo --preserve-env=...
+            env["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
+    else:
+        for k in ("HOME", "USER", "LOGNAME", "SHELL", "SSH_AUTH_SOCK"):
+            if k in os.environ:
+                env[k] = os.environ[k]
+    return env
+
+
+def become(user: Optional[pwd.struct_passwd]) -> None:
+    """In a child process: drop root for the user (no-op when not root)."""
+    if user is not None:
+        os.initgroups(user.pw_name, user.pw_gid)
+        os.setgid(user.pw_gid)
+        os.setuid(user.pw_uid)
+        os.chdir(user.pw_dir)
+
+
 class PtyProcess:
     def __init__(self, argv: List[str], rows: int, cols: int,
                  term: str = "xterm-256color",
                  env: Optional[Dict[str, str]] = None):
         self.argv = argv
         user = target_user()
-        child_env = {"TERM": term, "LINES": str(rows), "COLUMNS": str(cols),
-                     "LANG": os.environ.get("LANG") or "en_US.UTF-8",
-                     "PATH": os.environ.get(
-                         "PATH", "/usr/bin:/bin:/usr/sbin:/sbin")}
-        if user is not None:
-            child_env.update(HOME=user.pw_dir, USER=user.pw_name,
-                             LOGNAME=user.pw_name, SHELL=user.pw_shell)
-            if "SSH_AUTH_SOCK" in os.environ:    # sudo --preserve-env=...
-                child_env["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
-        else:
-            for k in ("HOME", "USER", "LOGNAME", "SHELL", "SSH_AUTH_SOCK"):
-                if k in os.environ:
-                    child_env[k] = os.environ[k]
+        child_env = user_env(user)
+        child_env.update(TERM=term, LINES=str(rows), COLUMNS=str(cols))
         child_env.update(env or {})
 
         master, slave = os.openpty()
@@ -68,11 +83,7 @@ class PtyProcess:
                     os.dup2(slave, fd)
                 if slave > 2:
                     os.close(slave)
-                if user is not None:
-                    os.initgroups(user.pw_name, user.pw_gid)
-                    os.setgid(user.pw_gid)
-                    os.setuid(user.pw_uid)
-                    os.chdir(user.pw_dir)
+                become(user)
                 os.execvpe(argv[0], argv, child_env)
             except BaseException as e:                 # noqa: BLE001
                 os.write(2, ("snahost: cannot run %s: %s\r\n"

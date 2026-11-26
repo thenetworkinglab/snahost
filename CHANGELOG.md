@@ -20,6 +20,20 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   - `--term-flow free` (writes while the keyboard is unlocked) is refused
     by OS/2 1.3 CM with sense 081B, receiver in transmit mode; snahost
     falls back to the normal behaviour when it sees that.
+  - **IND$FILE file transfer, GET (CM's RECEIVE), CUT mode.** The
+    gateway catches the IND$FILE command CM types, reads the file through
+    the gateway's own ssh connection (a shared ControlMaster socket, so
+    no second login), and sends it as CUT frames. Frame layout, tables
+    and checksum follow x3270's ft_cut.c; the screen layout (a response
+    field at 1914 with the cursor, a non-display skip attribute at 1919,
+    WCC C2, TRANS03/TRANS00 messages) follows real hosts: the VM/370
+    trace in x3270's tests and the MVS 3.8 IND$FILE. A Read Partition
+    Query goes first, as real hosts send. `--xfer-mode dft` does the same
+    GET with DFT structured fields (Open FT:DATA, Insert, Close, then
+    TRANS03 on FT:MSG), as x3270's TSO trace shows. SEND is refused for
+    now. **Works with OS/2 1.3 CM in DFT mode** (the default): CM
+    ignores CUT frames, and its Query Reply lists no DDM, but it answers
+    DFT structured fields. The FT:MSG message goes in ASCII.
   - Ending a session always ends its program: SIGHUP to the program's
     whole process group, SIGKILL after a second if anything ignores it,
     and the child is reaped (no zombies while snahost keeps running).

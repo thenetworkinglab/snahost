@@ -215,6 +215,27 @@ def _graphics(stream):
     return out
 
 
+def raw_screen(stream):
+    """The raw buffer bytes one Erase/Write leaves (SBA and SF only):
+    a list of 1920 byte values, with "SF" where a field attribute is."""
+    buf = [0x40] * 1920
+    pos, i = 0, 2
+    while i < len(stream):
+        b = stream[i]
+        if b == ds3270.SBA:
+            pos = ds3270.dec_addr(stream[i + 1:i + 3])
+            i += 3
+        elif b == ds3270.SF:
+            buf[pos] = "SF"
+            pos, i = (pos + 1) % 1920, i + 2
+        elif b == ds3270.IC:
+            i += 1
+        else:
+            buf[pos] = b
+            pos, i = (pos + 1) % 1920, i + 1
+    return buf
+
+
 class GatewayRig(Rig):
     def __init__(self, term=None, **cfg):
         self.procs = []
@@ -268,7 +289,9 @@ class GatewayTests(unittest.TestCase):
 
     def test_logon_starts_ssh(self):
         rig = self.connect()
-        self.assertEqual(rig.procs[0].argv, ["ssh", "user@devbox"])
+        argv = rig.procs[0].argv
+        self.assertEqual((argv[0], argv[-1]), ("ssh", "user@devbox"))
+        self.assertIn("ControlMaster=auto", argv)      # shared for IND$FILE
         self.assertEqual(rig.procs[0].size, (22, 80))
         self.assertIn(sna.build_bind("SSH")[-5:-1], rig.pc.bind_rus[-1])
         self.assertIn("===>", rig.pc.screens[-1])
@@ -442,6 +465,228 @@ class GatewayTests(unittest.TestCase):
         rig.pump()
         self.assertTrue(rig.procs[0].closed)
 
+    def _cut_client(self, rig):
+        """Play CM's part as x3270's ft_cut.c does: read each host frame
+        from the screen, decode data frames, answer ENTER."""
+        from snahost import indfile as f
+        sels = [q[0] for q in f.QUADRANTS]
+        out, q, codes = bytearray(), -1, []
+        for _ in range(1000):
+            for _ in range(100):                        # the fetch thread
+                x = rig.app.xfer
+                if x is None or x.fetch is None or x.fetch.done:
+                    break
+                time.sleep(0.01)
+            rig.advance(0.1)
+            if rig.app.xfer is not None and rig.app.xfer.state in (
+                    "START", "QUERY", "READY"):
+                continue                                # query, fetch
+            scr = rig.pc.screens and raw_screen(rig.pc.raw_streams[-1])
+            if rig.app.xfer is None:
+                break
+            self.assertEqual(scr[f.O_SF], "SF")
+            kind = scr[0]
+            if kind == f.FT_CONTROL_CODE:
+                code = scr[2] << 8 | scr[3]
+                codes.append(code)
+                if code == f.SC_HOST_ACK:
+                    q = -1
+            elif kind == f.FT_DATA:
+                n = (f.TABLE6.index(bytes([scr[3]]).decode("cp037")) << 6
+                     | f.TABLE6.index(bytes([scr[4]]).decode("cp037")))
+                raw = bytes(scr[5:5 + n])
+                cs = 0
+                for b in raw:
+                    cs ^= b
+                self.assertEqual(scr[2], f.to6(cs))
+                if raw != f.EOF_DATA:
+                    for c in raw:
+                        while True:
+                            if q < 0:
+                                q = sels.index(c)
+                                break
+                            ch = bytes([c]).decode("cp037")
+                            if ch not in f.ALPHAS:
+                                q = -1
+                                continue
+                            ix = f.ALPHAS.index(ch)
+                            if (q != f.OTHER_2 and c != f.XLATE_NULL
+                                    and not f.QUADRANTS[q][1][ix]):
+                                q = -1
+                                continue
+                            out.append(f.QUADRANTS[q][1][ix])
+                            break
+            self.assertTrue(rig.pc.host_may_send is False)
+            rig.pc.press(0x7D)                          # ENTER = ack
+            rig.pump()
+        return bytes(out), codes
+
+    def test_ind_file_get(self):
+        data = bytes(range(256)) * 30 + b"MZ hello"     # ~7.7 KB, 5 frames
+        seen = []
+
+        def fetch(argv):
+            seen.append(argv)
+            return 0, data, b""
+        rig = self.connect(term=TermConfig(xfer_mode="cut", fetch=fetch))
+        rig.enter("IND$FILE GET '~/OS2_APP/BUILD/HELLOPM.EXE' BINARY")
+        got, codes = self._cut_client(rig)
+        self.assertEqual(got, data)
+        from snahost import indfile as f
+        self.assertEqual(codes, [f.SC_HOST_ACK, f.SC_XFER_COMPLETE])
+        self.assertIn("~/'os2_app/build/hellopm.exe'", seen[0][-1])
+        self.assertEqual(seen[0][-2], "user@devbox")
+        self.assertEqual(rig.procs[0].written, [])      # never typed
+        rig.advance(1.0)                                # terminal is back
+        self.assertIn("file transfer: %d bytes sent" % len(data),
+                      rig.pc.screens[-1])
+        self.assertIn("===>", rig.pc.screens[-1])
+        self.assertFalse(rig.pc.host_may_send)          # keyboard unlocked
+        rig.enter("ls")
+        rig.advance(0.5)
+        self.assertEqual(rig.procs[0].written, [b"ls", b"\r"])
+
+    def test_ind_file_frames_match_real_hosts(self):
+        """The first screen, byte for byte as the VM/370 host in x3270's
+        trace (s3270/Test/ft_cut.trc) and the MVS 3.8 IND$FILE write it."""
+        from snahost import indfile as f
+        self.assertEqual(
+            f.frame_stream(f.control_frame(0, f.SC_HOST_ACK)).hex(),
+            "f5c2115d7f114040c3818181" "40" "115d7a1dc113000000001d7c")
+        done = f.control_frame(5, f.SC_XFER_COMPLETE,
+                               "TRANS03File transfer complete$")
+        self.assertEqual(len(done), 4 + 69)
+        self.assertTrue(done[4:].decode("cp037").startswith(
+            "TRANS03File transfer complete$"))
+
+    def test_xfer_eb_ends_the_bracket(self):
+        rig = self.connect()
+        sent = []
+        pu = rig.lu.pu
+        real = pu.send_chain
+        pu.send_chain = lambda *a, **k: (sent.append(k), real(*a, **k))
+        rig.lu.send_3270(b"\xf5\xc2", eb=True)
+        self.assertTrue(sent[-1]["eb"])
+        self.assertFalse(sent[-1]["cd"])
+        self.assertTrue(rig.lu.need_bb)                 # next one begins
+
+    def test_ind_file_queries_before_the_first_frame(self):
+        """As the real hosts in x3270's traces do: Read Partition Query
+        first, the CUT frame once the Query Reply is in."""
+        rig = self.connect(term=TermConfig(
+            xfer_mode="cut", fetch=lambda a: (0, b"x", b"")))
+        n = len(rig.pc.raw_streams)
+        rig.enter("IND$FILE GET 'A.EXE' BINARY")
+        time.sleep(0.05)                                # the fetch thread
+        rig.advance(1.0)
+        self.assertEqual(rig.pc.requests.count("WSF"), 1)
+        self.assertEqual(len(rig.pc.raw_streams), n + 1)
+        self.assertEqual(raw_screen(rig.pc.raw_streams[-1])[0], 0xC3)
+        self.assertIsNone(rig.lu.caps)                  # not the session's
+        self.assertEqual(rig.pc.violations, [])
+
+    def test_ind_file_unanswered_gives_the_terminal_back(self):
+        rig = self.connect(term=TermConfig(
+            xfer_mode="cut", fetch=lambda a: (0, b"x", b"")))
+        rig.enter("IND$FILE GET 'A.EXE' BINARY")
+        time.sleep(0.05)
+        rig.advance(1.5)                                # first frame sent
+        self.assertIsNotNone(rig.app.xfer)
+        rig.advance(11.0)                               # CM gave up
+        with self.assertLogs("snahost", level="WARNING"):
+            rig.pc.press(0x7D)                          # a person's Enter
+            rig.pump()
+        self.assertIsNone(rig.app.xfer)
+        rig.advance(1.0)
+        self.assertIn("abandoned", rig.pc.screens[-1])
+        self.assertIn("===>", rig.pc.screens[-1])
+
+    def test_ind_file_get_dft(self):
+        """DFT mode against a client that answers as x3270's ft_dft.c:
+        open ack, an insert ack with a record number per record, close
+        ack; data on FT:DATA, then the TRANS03 message on FT:MSG."""
+        from snahost import indfile as f
+        data = bytes(range(256)) * 9 + b"end"          # 2307 bytes, 3 records
+        rig = self.connect(term=TermConfig(fetch=lambda a: (0, data, b""),
+                                           xfer_mode="dft"))
+        pc = rig.pc
+        got, chans, msgs = bytearray(), [], []
+        rec = [0]
+
+        def answer(piu):
+            ru = bytes(pc.chain)
+            daf, oaf, odai = pc.lulu
+            if ru[1:6] == bytes([0x00, 0x05, 0x01, 0xFF, 0x02]):  # query
+                reply = pc.query_reply
+            else:
+                self.assertEqual(ru[1:7], f.DFT_PREFIX)
+                i, kind = 7, None
+                while i < len(ru):
+                    n = int.from_bytes(ru[i:i + 2], "big")
+                    body = ru[i + 2:i + n]
+                    t = int.from_bytes(body[1:3], "big")
+                    if t == f.DFT_OPEN:
+                        self.assertEqual(body[24:26], b"\x03\x09")
+                        chans.append(body[26:].decode("ascii"))
+                        kind = 0x0009
+                    elif t == f.DFT_DATA_INSERT:
+                        part = body[8:]
+                        self.assertEqual(int.from_bytes(body[6:8], "big"),
+                                         len(part) + 5)
+                        if chans[-1] == "FT:DATA":
+                            got.extend(part)
+                        else:
+                            msgs.append(part)
+                        kind = 0x4705
+                    elif t == f.DFT_CLOSE:
+                        kind = 0x4109
+                    i += n
+                body = bytes([0xD0]) + kind.to_bytes(2, "big")
+                if kind == 0x4705:
+                    rec[0] += 1
+                    body += bytes([0x63, 0x06]) + rec[0].to_bytes(4, "big")
+                reply = bytes([0x88]) + (len(body) + 2).to_bytes(2, "big") \
+                    + body
+            pc.snf += 1
+            pc.link.send_data(PIU(TH(daf=oaf, oaf=daf, snf=pc.snf,
+                                     odai=odai),
+                                  RH(cat=sna.CAT_FMD, dr1=True, eri=True,
+                                     cdi=True), reply).encode())
+            pc.host_may_send = True
+        pc._answer_query = answer
+        rig.enter("IND$FILE GET 'HELLOPM.EXE' BINARY")
+        for _ in range(50):
+            time.sleep(0.01)
+            rig.advance(0.2)
+            if rig.app.xfer is None:
+                break
+        self.assertIsNone(rig.app.xfer)
+        self.assertEqual(bytes(got), data)
+        self.assertEqual(chans, ["FT:DATA", "FT:MSG "])
+        self.assertEqual(msgs[0], b"TRANS03 File transfer complete")
+        rig.advance(1.0)
+        self.assertIn("file transfer: 2307 bytes sent", rig.pc.screens[-1])
+        self.assertFalse(rig.pc.host_may_send)
+
+    def test_ind_file_missing_file_aborts(self):
+        rig = self.connect(term=TermConfig(
+            xfer_mode="cut",
+            fetch=lambda argv: (1, b"", b"cat: No such file")))
+        rig.enter("IND$FILE GET 'NOPE.EXE' BINARY")
+        got, codes = self._cut_client(rig)
+        from snahost import indfile as f
+        self.assertEqual(codes, [f.SC_ABORT_FILE])
+        rig.advance(1.0)
+        self.assertIn("cannot read nope.exe", rig.pc.screens[-1])
+
+    def test_ind_file_put_is_refused_cleanly(self):
+        rig = self.connect(term=TermConfig(
+            xfer_mode="cut", fetch=lambda a: (0, b"", b"")))
+        rig.enter("IND$FILE PUT 'X.TXT' ASCII CRLF")
+        _, codes = self._cut_client(rig)
+        from snahost import indfile as f
+        self.assertEqual(codes, [f.SC_ABORT_FILE])
+
     def test_shutdown_and_link_loss_close_programs(self):
         rig = self.connect()
         rig.host.close_apps()                          # every way out
@@ -465,7 +710,8 @@ class GatewayTests(unittest.TestCase):
         self.assertIn("doesn't look like", rig.pc.screens[-1])
         rig.enter("someone@devbox.local")
         rig.advance(1.0)
-        self.assertEqual(rig.procs[0].argv, ["ssh", "someone@devbox.local"])
+        argv = rig.procs[0].argv
+        self.assertEqual((argv[0], argv[-1]), ("ssh", "someone@devbox.local"))
 
     def test_unknown_applid(self):
         rig = GatewayRig()
