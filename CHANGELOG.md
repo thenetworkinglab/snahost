@@ -20,6 +20,11 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   - `--term-flow free` (writes while the keyboard is unlocked) is refused
     by OS/2 1.3 CM with sense 081B, receiver in transmit mode; snahost
     falls back to the normal behaviour when it sees that.
+  - Box drawing and blocks through Graphic Escape into the APL set (code
+    page 310, codes checked against x3270 and the CP310 chart), used when
+    the Query Reply shows GE; `--term-ge auto|on|off`. Without GE, big
+    blocks are drawn as solid reverse-video cells, so Claude Code's logo
+    no longer shows as `|?###?|`.
   - PF13 is a watch key: like ENTER, but the screen keeps updating
     (`top`, a long build) until Attn. PF13 to PF24 now have names in the
     log. PF2 is no longer listed on the status line, to make room.

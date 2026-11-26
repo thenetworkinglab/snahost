@@ -14,7 +14,7 @@ from snahost import ds3270, sna, termapp, vt                # noqa: E402
 from snahost.host import Config                             # noqa: E402
 from snahost.sna import PIU, RH, TH                         # noqa: E402
 from snahost.termapp import TermConfig                      # noqa: E402
-from test_loopback import Rig                               # noqa: E402
+from test_loopback import CM_QUERY_REPLY, Rig               # noqa: E402
 
 INPUT = termapp.INPUT
 
@@ -113,6 +113,39 @@ class VtTests(unittest.TestCase):
 
 
 class MappingTests(unittest.TestCase):
+    BANNER = ("╭──╮\r\n│\x1b[38;2;215;119;87m▐▛█▜▌▘\x1b[0m│\r\n"
+              "╰──╯\r\n").encode()
+
+    def test_box_drawing_with_ge(self):
+        t = vt.Terminal(22, 80)
+        t.feed(self.BANNER)
+        rows = [termapp.row_stream(t, r, ge=True) for r in range(3)]
+        GE = ds3270.GE
+        self.assertIn(bytes([GE, 0xC5, GE, 0xA2, GE, 0xA2, GE, 0xD5]),
+                      rows[0])                           # ╭──╮ as ┌──┐
+        self.assertIn(bytes([GE, 0x92, GE, 0x95, GE, 0x95, GE, 0x95,
+                             GE, 0x91, GE, 0x93]), rows[1])  # ▐███▌▀
+        sb = ds3270.ScreenBuffer(24, 80).apply(
+            bytes([ds3270.CMD_WRITE, 0xC0]) + b"".join(rows))
+        self.assertEqual(sb.line(0)[:4], "┌──┐")
+        self.assertEqual(sb.line(1)[:8], "│▐███▌▀│")
+        self.assertEqual(sb.line(2)[:4], "└──┘")
+        self.assertEqual(sb.color_at(1, 2), termapp.YELLOW)
+
+    def test_blocks_without_ge_are_solid_cells(self):
+        t = vt.Terminal(22, 80)
+        t.feed(self.BANNER)
+        rows = [termapp.row_stream(t, r) for r in range(3)]
+        self.assertNotIn(bytes([ds3270.GE]), b"".join(rows))
+        sb = ds3270.ScreenBuffer(24, 80).apply(
+            bytes([ds3270.CMD_WRITE, 0xC0]) + b"".join(rows))
+        self.assertEqual(sb.line(0)[:4], "+--+")
+        self.assertEqual(sb.line(1)[:8], "|     '|")
+        for c in range(1, 6):
+            self.assertEqual(sb.highlight_at(1, c), termapp.HL_REVERSE)
+            self.assertEqual(sb.color_at(1, c), termapp.YELLOW)
+        self.assertEqual(sb.highlight_at(1, 6), 0)
+
     def test_colours(self):
         A = vt.Attr
         self.assertEqual(termapp.map_attr(A()), (termapp.GREEN, 0))
@@ -514,6 +547,27 @@ class GatewayTests(unittest.TestCase):
         self.assertFalse(rig.app.watching)
         self.assertFalse(rig.pc.host_may_send)
         self.assertIn("Session ended (exit 0)", rig.pc.screens[-1])
+
+    def test_ge_follows_the_query_reply(self):
+        rig = GatewayRig(query=True)
+        rig.pc.query_reply = CM_QUERY_REPLY            # GE yes, CP310
+        rig.bring_up()
+        rig.logon("LOGON APPLID(SSH) DATA(user@devbox)")
+        rig.advance(1.0)
+        self.assertTrue(rig.app.use_ge)
+        rig.output("╭─╮".encode())
+        rig.pc.press(0x6E)                             # PA2: show it
+        rig.pump()
+        rig.advance(1.0)
+        self.assertEqual(rig.pc.buffer.line(0)[:3], "┌─┐")
+        off = GatewayRig(term=TermConfig(ge="off"), query=True)
+        off.pc.query_reply = CM_QUERY_REPLY
+        off.bring_up()
+        off.logon("LOGON APPLID(SSH) DATA(user@devbox)")
+        off.advance(1.0)
+        self.assertFalse(off.app.use_ge)
+        plain = self.connect()                         # no query: no GE
+        self.assertFalse(plain.app.use_ge)
 
     def test_query_then_gateway(self):
         rig = GatewayRig(query=True)

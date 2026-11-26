@@ -224,8 +224,16 @@ next key.
 
 **Colour.** Terminal colours are matched to the 3270's seven: default text
 is green, bold white, dim grey blue, and a coloured background becomes
-reverse video in that colour. Characters EBCDIC lacks are drawn with
-what it has (`+ - |` for box drawing, `*` for bullets).
+reverse video in that colour.
+
+**Box drawing.** When `--query` shows the terminal has Graphic Escape
+(OS/2 1.3 CM does, with the APL set, code page 310), lines, corners, half
+blocks and arrows are sent as GE characters from that set. Rounded and
+heavy corners become plain ones, and the quarter blocks in Claude Code's
+logo become the nearest half or full block. Without GE (`--term-ge off`,
+or no `--query`), boxes are drawn with `+ - |` and big blocks as solid
+reverse-video cells. Other characters EBCDIC lacks are drawn with what it
+has, such as `*` for bullets.
 
 **Security.**
 - `ssh` runs as the account that ran `sudo`, never as root, with that
@@ -346,8 +354,6 @@ made that day. The current version is in `snahost/__init__.py`, and
 - `IND$FILE` file transfer, to bring files built on the remote machine
   back to OS/2. CM 1.3 offers no DFT, so it has to be the screen-based
   CUT method.
-- Box drawing through graphic escape into CM's APL character set (code
-  page 310), instead of `+ - |`.
 
 - Add the PS/2 Model 55SX as a second PU, with both machines logged on at
   once.

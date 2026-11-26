@@ -98,7 +98,47 @@ FALLBACK = {
 for _c in "┌┐└┘├┤┬┴┼╭╮╰╯╔╗╚╝╠╣╦╩╬┏┓┗┛┣┫┳┻╋":
     FALLBACK[_c] = "+"
 
+# Other characters drawn with the nearest one in the CP310 set (GE)
+GE_ALIAS = {
+    "╭": "┌", "╮": "┐", "╰": "└", "╯": "┘", "⎿": "└",
+    "━": "─", "┃": "│", "═": "─", "║": "│",
+    "╌": "─", "┄": "─", "┈": "─", "╎": "│", "┆": "│", "┊": "│",
+    "▘": "▀", "▝": "▀", "▖": "▄", "▗": "▄", "▂": "▄", "▃": "▄",
+    "▍": "▌", "▎": "▌", "▏": "▌", "▕": "▐", "■": "█", "▓": "█",
+    "◯": "○", "◦": "○", "◆": "⋄", "◇": "⋄", "◊": "⋄",
+    "⇒": "→", "⇐": "←", "▶": "→", "◀": "←", "▲": "↑", "▼": "↓",
+}
+for _c in "┏┓┗┛┣┫┳┻╋╔╗╚╝╠╣╦╩╬":
+    GE_ALIAS[_c] = "┌┐└┘├┤┬┴┼┌┐└┘├┤┬┴┼"["┏┓┗┛┣┫┳┻╋╔╗╚╝╠╣╦╩╬".index(_c)]
+for _c in "▙▛▜▟▚▞▉▊▋▅▆▇":
+    GE_ALIAS[_c] = "█"
+
+# Without GE, block characters that cover most of the cell are drawn as
+# a reverse-video space (a solid cell in the text colour)
+SOLID = set("█▉▊▋▌▐▀▄▅▆▇▙▛▜▟▚▞■▓")
+FALLBACK.update({"▘": "'", "▝": "'", "▖": ".", "▗": ".", "▂": "_",
+                 "▃": "_", "▍": "|", "▎": "|", "▏": "|", "▕": "|"})
+
 _ebcdic_cache: Dict[str, int] = {}
+_cell_cache: Dict[Tuple[str, bool], Tuple[int, bool, bool]] = {}
+
+
+def cell_code(ch: str, ge: bool) -> Tuple[int, bool, bool]:
+    """(byte, via GE, solid) for one screen cell.  With ge, box drawing,
+    half blocks and arrows come from the CP310 set after a GE order;
+    without it, big blocks become solid cells and the rest falls back to
+    to_ebcdic()."""
+    key = (ch, ge)
+    got = _cell_cache.get(key)
+    if got is None:
+        if ge and GE_ALIAS.get(ch, ch) in ds3270.GE_CP310:
+            got = (ds3270.GE_CP310[GE_ALIAS.get(ch, ch)], True, False)
+        elif not ge and ch in SOLID:
+            got = (0x40, False, True)
+        else:
+            got = (to_ebcdic(ch), False, False)
+        _cell_cache[key] = got
+    return got
 
 
 def to_ebcdic(ch: str) -> int:
@@ -182,27 +222,34 @@ def map_attr(a: vt.Attr) -> Tuple[int, int]:
     return fg, HL_DEFAULT
 
 
-def row_stream(t: vt.Terminal, r: int) -> bytes:
+def row_stream(t: vt.Terminal, r: int, ge: bool = False) -> bytes:
     """Write orders for one terminal row: SBA, then runs of characters with
     Set Attribute orders where colour or highlight change; trailing
     blanks become one Repeat to Address."""
     row = t.buf[r]
     cells = []
     for ch, a in row:
-        if ch == "":
+        if ch == "" or a.hidden:
             ch = " "
-        color, hl = map_attr(a)
-        if a.hidden:
-            ch = " "
-        cells.append((to_ebcdic(ch), color, hl))
+        b, via_ge, solid = cell_code(ch, ge)
+        if solid:              # the block's own colour, as reverse video
+            color, hl = map_attr(a._replace(bg=None, reverse=False,
+                                            underline=False, blink=False))
+            if a.reverse:
+                hl = HL_DEFAULT
+            else:
+                hl = HL_REVERSE
+        else:
+            color, hl = map_attr(a)
+        cells.append((b, color, hl, via_ge))
     last = len(cells)
     while last > 0 and cells[last - 1][0] == 0x40 and cells[last - 1][2] == 0:
         last -= 1
     out = bytearray([SBA]) + enc_addr(r * COLS)
     out += bytes([SA, XA_ALL, 0x00])
     cur = (None, 0)
-    for b, color, hl in cells[:last]:
-        if b == 0x40 and hl == 0:
+    for b, color, hl, via_ge in cells[:last]:
+        if b == 0x40 and hl == 0 and not via_ge:
             color = cur[0] if cur[0] is not None else color
         if (color, hl) != cur:
             if color != cur[0]:
@@ -210,6 +257,8 @@ def row_stream(t: vt.Terminal, r: int) -> bytes:
             if hl != cur[1]:
                 out += bytes([SA, XA_HIGHLIGHT, hl])
             cur = (color, hl)
+        if via_ge:
+            out.append(ds3270.GE)
         out.append(b)
     if last < COLS:
         if cur != (None, 0):
@@ -235,6 +284,7 @@ class TermConfig:
     max_hold: float = 0.0                 # 0 = hold the direction while busy
     cr_delay: float = 0.05                # gap between text and its Return
     spawn: Optional[Callable] = None      # (argv, rows, cols, term) -> process
+    ge: str = "auto"                      # box drawing via GE: auto|on|off
 
     @staticmethod
     def parse_command(s: str) -> List[str]:
@@ -432,6 +482,15 @@ class TermApp:
             if self.proc is not None:
                 self.proc.write(k)
 
+    @property
+    def use_ge(self) -> bool:
+        """Draw box characters with Graphic Escape: 'on', or 'auto' when
+        the terminal's Query Reply said it has GE (OS/2 CM does)."""
+        if self.cfg.ge != "auto":
+            return self.cfg.ge == "on"
+        caps = getattr(self.port, "caps", None)
+        return bool(caps is not None and caps.graphic_escape)
+
     def _watch(self, on: bool) -> None:
         """PF13 watch mode: hold the direction and keep drawing, however
         long the program pauses (top, a build), until Attn."""
@@ -506,7 +565,7 @@ class TermApp:
         if full:
             self.vt.take_dirty()
         for r in rows:
-            out += row_stream(self.vt, r)
+            out += row_stream(self.vt, r, self.use_ge)
         hidden = bool(self.proc is not None and self.state == "RUN"
                       and self.proc.echo_off())
         if full:

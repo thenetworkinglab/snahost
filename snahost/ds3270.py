@@ -39,6 +39,19 @@ AID_NAMES = {0x7D: "ENTER", 0x6D: "CLEAR", 0x6C: "PA1", 0x6E: "PA2",
              0xC9: "PF21", 0x4A: "PF22", 0x4B: "PF23", 0x4C: "PF24"}
 SHORT_READ_AIDS = {0x6D, 0x6C, 0x6E, 0x6B}
 
+# Graphic Escape (GE X'08' + byte) characters from the APL set, code page
+# 310, that EBCDIC 037 lacks: box drawing, half blocks, arrows.  Checked
+# against x3270's apl2uc[] table and the published CP310 chart.  OS/2 1.3
+# CM reports this set (CGCSGID 963/310) in its Query Reply.
+GE_CP310 = {
+    "│": 0x85, "─": 0xA2, "└": 0xC4, "┌": 0xC5, "├": 0xC6, "┴": 0xC7,
+    "┼": 0xD3, "┘": 0xD4, "┐": 0xD5, "┤": 0xD6, "┬": 0xD7,
+    "▌": 0x91, "▐": 0x92, "▀": 0x93, "▄": 0x94, "█": 0x95,
+    "○": 0x9D, "⋄": 0x70, "→": 0x8F, "←": 0x9F, "↑": 0x8A, "↓": 0x8B,
+    "≤": 0x8C, "≥": 0xAE, "≠": 0xBE,
+}
+GE_CHARS = {b: ch for ch, b in GE_CP310.items()}
+
 # 6-bit value -> graphic byte, used for 12-bit addresses and attributes
 _CODES = bytes.fromhex(
     "40C1C2C3C4C5C6C7C8C94A4B4C4D4E4F"
@@ -207,7 +220,7 @@ class ScreenBuffer:
                 stop = dec_addr(stream[i + 1:i + 3]) % size
                 c = stream[i + 3]
                 if c == GE:
-                    ch, i = "?", i + 5
+                    ch, i = GE_CHARS.get(stream[i + 4], "?"), i + 5
                 else:
                     ch = bytes([c]).decode(EBCDIC, "replace") if c >= 0x40 else " "
                     i += 4
@@ -218,7 +231,8 @@ class ScreenBuffer:
             elif b == EUA:
                 i += 3
             elif b == GE:
-                put("?")
+                put(GE_CHARS.get(stream[i + 1], "?") if i + 1 < len(stream)
+                    else "?")
                 i += 2
             else:
                 put(bytes([b]).decode(EBCDIC, "replace") if b >= 0x40 else " ")

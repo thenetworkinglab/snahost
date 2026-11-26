@@ -83,6 +83,11 @@ def main(argv=None) -> int:
                    help="lock: only write while holding the direction "
                    "(default); free: also write while the keyboard is "
                    "unlocked (OS/2 1.3 CM refuses this with 081B)")
+    g.add_argument("--term-ge", choices=["auto", "on", "off"],
+                   default="auto",
+                   help="draw box lines and blocks with the 3270 APL "
+                   "character set (Graphic Escape): auto (default) when "
+                   "--query shows the terminal has it")
     g.add_argument("--term-hold", type=float, default=0.0, metavar="SECONDS",
                    help="give the keyboard back after this long even while "
                    "output is still flowing (default 0 = never)")
@@ -133,7 +138,8 @@ def main(argv=None) -> int:
                  uss=a.uss, query=a.query, show_screens=a.screens)
     if a.ssh or a.term_cmd or a.ssh_dest:
         cfg.term = TermConfig(dest=a.ssh_dest, term=a.term_type,
-                              flow=a.term_flow, max_hold=a.term_hold)
+                              flow=a.term_flow, max_hold=a.term_hold,
+                              ge=a.term_ge)
         if a.term_cmd:
             cfg.term.command = TermConfig.parse_command(a.term_cmd)
         cfg.term_applid = a.ssh_applid.upper()
