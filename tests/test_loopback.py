@@ -8,12 +8,32 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from snahost import ds3270, llc, sna                       # noqa: E402
+from snahost import ds3270, llc, query, sna                # noqa: E402
 from snahost.host import Config, Host                      # noqa: E402
 from snahost.sna import PIU, RH, TH                        # noqa: E402
 
 HOST_MAC = llc.parse_mac("02:00:00:00:37:45")
 PC_MAC = llc.parse_mac("02:00:00:00:00:70")
+
+
+def _qr(qcode, body_hex):
+    body = bytes.fromhex(body_hex)
+    return (len(body) + 4).to_bytes(2, "big") + bytes([0x81, qcode]) + body
+
+
+# A made-up Query Reply in the shape a colour 3270 emulator sends (NOT
+# captured from OS/2 CM): 24x80 default, 43x80 alternate, 7 colours,
+# highlighting, graphic escape, DFT file transfer.
+SAMPLE_QUERY_REPLY = bytes([0x88]) + b"".join([
+    _qr(0x80, "8081858687889 5a6".replace(" ", "")),
+    _qr(0x81, "01000050001801000a02e50002006f090c0780"),
+    _qr(0x85, "8200090c0000000007001000 02b90025".replace(" ", "")),
+    _qr(0x86, "0008 00f4 f1f1 f2f2 f3f3 f4f4 f5f5 f6f6 f7f7".replace(" ", "")),
+    _qr(0x87, "05 00f0 f1f1 f2f2 f4f4 f8f8".replace(" ", "")),
+    _qr(0x88, "000102"),
+    _qr(0x95, "0000 0800 0800 0100".replace(" ", "")),
+    _qr(0xA6, "0000 0b01 00 0050 0018 0050 002b".replace(" ", "")),
+])
 
 
 class FakePC:
@@ -38,6 +58,10 @@ class FakePC:
         self.screens = []
         self.chain = bytearray()
         self.snf = 0
+        self.bind_rus = []
+        self.reject_ext_bind = None          # sense for a BIND with PSERVIC X'80'
+        self.query_reply = SAMPLE_QUERY_REPLY  # None: ignore the query
+        self.query_sense = None              # -RSP the query with this
 
     def send_u(self, ctrl, dsap, info=b""):
         f = llc.Frame(dst=self.host_mac, src=PC_MAC, dsap=dsap, ssap=0x04,
@@ -64,6 +88,10 @@ class FakePC:
                 self.chain = bytearray()
             self.chain += piu.ru
             if piu.rh.eci:
+                if self.chain[:1] == bytes([query.CMD_WSF]):
+                    self.requests.append("WSF")
+                    self._answer_query(piu)
+                    return
                 self.requests.append("data")
                 self.screens.append(ds3270.render(bytes(self.chain)))
         else:
@@ -71,7 +99,10 @@ class FakePC:
         if self.requests[-1] == "BIND":
             got = (piu.th.daf, piu.th.oaf, piu.th.odai)
             self.binds_seen.append(got)
+            self.bind_rus.append(piu.ru)
             sense = self.bind_policy(*got) if self.bind_policy else None
+            if sense is None and piu.ru[15] & 0x80:
+                sense = self.reject_ext_bind
             if sense is not None:
                 self.link.send_data(sna.negative_response(piu, sense).encode())
                 return
@@ -83,6 +114,24 @@ class FakePC:
             return
         if piu.rh.wants_response:
             self.link.send_data(sna.positive_response(piu).encode())
+
+    def _answer_query(self, piu):
+        if self.query_sense is not None:
+            self.link.send_data(sna.negative_response(
+                piu, self.query_sense).encode())
+            return
+        if self.query_reply is None:
+            return
+        data = self.query_reply                  # chained, 100-byte RUs
+        daf, oaf, odai = self.lulu
+        for i in range(0, len(data), 100):
+            self.snf += 1
+            last = i + 100 >= len(data)
+            rh = RH(cat=sna.CAT_FMD, dr1=True, eri=True, bci=(i == 0),
+                    eci=last, cdi=last)
+            self.link.send_data(PIU(TH(daf=oaf, oaf=daf, snf=self.snf,
+                                       odai=odai), rh,
+                                    data[i:i + 100]).encode())
 
     def type_enter(self, text):
         field_addr = 20 * 80 + 7
@@ -506,6 +555,73 @@ class SessionTests(unittest.TestCase):
         rig.pump()
         self.assertIn("BIND", rig.pc.requests)
         self.assertIn("Session bound", rig.pc.screens[-1])
+
+
+class QueryTests(unittest.TestCase):
+    def test_decode_sample_reply(self):
+        caps = query.decode(SAMPLE_QUERY_REPLY)
+        self.assertEqual(caps.default_size, (24, 80))
+        self.assertEqual(caps.alternate_size, (43, 80))
+        self.assertEqual(caps.usable_area, (24, 80))
+        self.assertEqual(len(caps.colors), 8)           # default + 7
+        self.assertIn("turquoise", caps.colors)
+        self.assertIn("reverse", caps.highlights)
+        self.assertTrue(caps.graphic_escape)
+        self.assertEqual(caps.ddm, (0x800, 0x800))
+        self.assertEqual(caps.reply_modes,
+                         ["field", "extended field", "character"])
+        self.assertIn("alt 43x80", caps.summary())
+        self.assertIn("DFT yes", caps.summary())
+        self.assertTrue(any("CGCSGID 697/37" in x for x in caps.lines))
+
+    def test_decode_tolerates_junk(self):
+        caps = query.decode(bytes([0x88]) + _qr(0x86, "08") + _qr(0x77, "01"))
+        self.assertEqual(len(caps.replies), 2)
+        self.assertIn("DFT no", caps.summary())
+
+    def test_query_after_sdt(self):
+        rig = Rig(Config(query=True))
+        rig.bring_up()
+        self.assertEqual(rig.pc.requests[:5],
+                         ["ACTPU", "ACTLU", "BIND", "SDT", "WSF"])
+        self.assertEqual(rig.pc.bind_rus[0][14:16], b"\x02\x80")
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
+        self.assertIn("Terminal: alt 43x80", rig.pc.screens[-1])
+        rig.pc.type_enter("who")
+        rig.pump()
+        self.assertIn("DFT yes", rig.pc.screens[-1])
+
+    def test_without_query_bind_is_unchanged(self):
+        rig = Rig()
+        rig.bring_up()
+        self.assertEqual(rig.pc.bind_rus[0][14:16], b"\x02\x00")
+        self.assertNotIn("WSF", rig.pc.requests)
+
+    def test_query_timeout(self):
+        rig = Rig(Config(query=True))
+        rig.pc.query_reply = None
+        rig.bring_up()
+        self.assertEqual(rig.pc.screens, [])
+        rig.advance(6)
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
+        rig.pc.type_enter("who")
+        rig.pump()
+        self.assertIn("no Query Reply", rig.pc.screens[-1])
+
+    def test_query_refused(self):
+        rig = Rig(Config(query=True))
+        rig.pc.query_sense = 0x10030000
+        rig.bring_up()
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
+
+    def test_ext_bind_refused_falls_back(self):
+        rig = Rig(Config(query=True))
+        rig.pc.reject_ext_bind = 0x08210000
+        rig.bring_up()
+        self.assertEqual(rig.pc.requests.count("BIND"), 2)
+        self.assertEqual(rig.pc.bind_rus[1][15], 0x00)
+        self.assertNotIn("WSF", rig.pc.requests)
+        self.assertIn("SNAHOST", rig.pc.screens[-1])
 
 
 if __name__ == "__main__":

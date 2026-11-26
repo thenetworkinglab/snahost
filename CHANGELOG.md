@@ -3,6 +3,17 @@
 All notable changes to snahost are recorded here. Versions are calendar
 based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
+## Unreleased
+
+### Added
+
+- **`--query` capability probe.** The BIND asks for the extended data
+  stream, a Read Partition Query follows SDT, and the decoded Query Reply
+  (colours, highlighting, character sets, screen sizes, DFT file
+  transfer) is logged. `WHO` shows a summary. snahost falls back to the
+  plain BIND, or carries on without the reply, if CM refuses or stays
+  silent.
+
 ## 2026.11.25-2
 
 ### Added

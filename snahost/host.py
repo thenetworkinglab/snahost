@@ -17,7 +17,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import ds3270, llc, sna
+from . import ds3270, llc, query, sna
 from .app import DemoApp
 from .sna import PIU, RH, TH
 
@@ -45,6 +45,8 @@ class Config:
     reactlu: float = 10.0        # re-ACTLU a disabled LU every N s (0 = off)
     reactlu_max: int = 6
     uss: bool = False            # show a USS logon screen instead of auto-BIND
+    query: bool = False          # extended-data-stream BIND + Read Partition Query
+    query_timeout: float = 5.0
     show_screens: bool = False
 
 
@@ -59,6 +61,10 @@ class LuSession:
         self.slu_cap: Optional[int] = None
         self.reactlu_at: Optional[float] = None
         self.reactlu_count = 0
+        self.ext_ds = pu.host.cfg.query     # BIND with extended data stream
+        self.query_at: Optional[float] = None
+        self.caps: Optional[query.Capabilities] = None
+        self.queried = False
         # Candidate FID2 headers for host->PU LU-LU traffic: (DAF', OAF', ODAI).
         # The PU answers with DAF'/OAF' mirrored.  Per SNA Formats
         # (GA27-3136-8 p.3-2/3-3) ODAI is reserved except T2.1<->T2.1, the
@@ -129,6 +135,10 @@ class LuSession:
         self._lu_ready()
 
     def tick(self) -> None:
+        if self.query_at is not None and self.pu.host.clock() >= self.query_at:
+            log.warning("%s: no Query Reply after %.0f s; carrying on without",
+                        self.name, self.pu.host.cfg.query_timeout)
+            self._query_done(None)
         if self.reactlu_at is None or self.pu.host.clock() < self.reactlu_at:
             return
         self.reactlu_at = None
@@ -208,7 +218,9 @@ class LuSession:
         self.logged_off = False
         daf, oaf, _ = self.lulu
         self.pu.reset_snf(daf, oaf)
-        self._send_lulu(sna.sc_rh(), sna.build_bind(self.pu.host.cfg.applid),
+        self._send_lulu(sna.sc_rh(),
+                        sna.build_bind(self.pu.host.cfg.applid,
+                                       ext_ds=self.ext_ds),
                         on_rsp=self._bind_rsp)
 
     def _bind_rsp(self, rsp: PIU) -> None:
@@ -224,6 +236,11 @@ class LuSession:
                 self.bind()
             elif rsp.sense[0] == 0x80:
                 log.warning("%s: no address pair left to try", self.name)
+            elif self.ext_ds:
+                log.info("%s: retrying BIND without extended data stream "
+                         "(no query)", self.name)
+                self.ext_ds = False
+                self.bind()
             return
         self.pu.host.plu_found = self.lulu
         log.info("%s: *** BIND accepted with %s *** sending SDT", self.name,
@@ -239,7 +256,48 @@ class LuSession:
         log.info("%s: session with %s in data traffic state", self.name,
                  self.pu.host.cfg.applid)
         self.app = DemoApp(self.pu.host.cfg.applid, self.session_info)
-        self.send_3270(self.app.start())
+        if self.ext_ds:
+            self.send_query()
+        else:
+            self.send_3270(self.app.start())
+
+    # -- capability probe ---------------------------------------------------
+    def send_query(self) -> None:
+        """Read Partition Query, with change-direction so the terminal can
+        answer.  The first screen goes out once the Query Reply is in (or
+        it is refused, or the timeout passes)."""
+        log.info("%s: sending Read Partition Query", self.name)
+        self.queried = True
+        self.query_at = self.pu.host.clock() + self.pu.host.cfg.query_timeout
+        daf, oaf, odai = self.lulu
+        self.pu.send_chain(daf, oaf, query.READ_PARTITION_QUERY,
+                           bb=self.need_bb, cd=True, odai=odai,
+                           on_rsp=self._query_rsp)
+        self.need_bb = False
+
+    def _query_rsp(self, rsp: PIU) -> None:
+        if rsp.rh.negative and self.query_at is not None:
+            log.warning("%s: Read Partition Query refused %s", self.name,
+                        sna.sense_str(rsp.sense))
+            self._query_done(None)
+
+    def _on_query_reply(self, data: bytes) -> None:
+        log.info("%s: Query Reply, %d bytes:", self.name, len(data))
+        for i in range(0, len(data), 32):
+            log.info("    %s", data[i:i + 32].hex())
+        caps = query.decode(data)
+        for line in caps.lines:
+            log.info("  %s", line)
+        log.info("%s: 3270 capabilities: %s", self.name, caps.summary())
+        self._query_done(caps)
+
+    def _query_done(self, caps: Optional[query.Capabilities]) -> None:
+        waiting = self.query_at is not None
+        self.query_at = None
+        if caps is not None:
+            self.caps = caps
+        if waiting and self.state == "DATA" and self.app is not None:
+            self.send_3270(self.app.start())
 
     def session_info(self) -> Dict[str, str]:
         return {"applid": self.pu.host.cfg.applid,
@@ -250,6 +308,8 @@ class LuSession:
                 "peer SAP": "%02X" % self.pu.rsap,
                 "XID": self.pu.peer_xid_desc or "(none)",
                 "FID2": self._plu_desc(),
+                **({"3270": self.caps.summary() if self.caps else
+                    "no Query Reply"} if self.queried else {}),
                 "LLC2": "%d frames in, %d out" % (self.pu.link.frames_in,
                                                     self.pu.link.frames_out)}
 
@@ -288,6 +348,9 @@ class LuSession:
         self.chain += req.ru
         if not req.rh.eci:
             return                       # wait for the rest of the chain
+        if self.chain[:1] == bytes([query.AID_SF]):
+            self._on_query_reply(bytes(self.chain))
+            return
         inb = ds3270.parse_inbound(bytes(self.chain))
         log.info("%s: %s cursor=%s %r", self.name, inb.aid_name, inb.cursor,
                  inb.text())
@@ -388,7 +451,8 @@ class PuSession:
         self.send(piu)
 
     def send_chain(self, daf: int, oaf: int, data: bytes, bb: bool = False,
-                   cd: bool = False, odai: bool = False) -> None:
+                   cd: bool = False, odai: bool = False,
+                   on_rsp: Optional[Callable[[PIU], None]] = None) -> None:
         """FMD data as an RU chain no element of which exceeds MAX_RU
         (the BIND's RUSIZES 85 = 8 * 2**5 = 256 bytes)."""
         pieces = [data[i:i + self.MAX_RU]
@@ -397,7 +461,8 @@ class PuSession:
             first, last = n == 0, n == len(pieces) - 1
             rh = RH(cat=sna.CAT_FMD, dr1=True, eri=True, bci=first, eci=last,
                     bbi=bb and first, cdi=cd and last)
-            self.send_request(daf, oaf, rh, ru, odai=odai)
+            self.send_request(daf, oaf, rh, ru, odai=odai,
+                              on_rsp=on_rsp if last else None)
 
     MAX_RU = 256
 

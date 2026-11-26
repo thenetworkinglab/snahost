@@ -141,6 +141,13 @@ Other options:
 - `--uss` shows a VTAM-style logon message; without it, the terminal is
   bound to SNAHOST straight away.
 - `-v` adds an SNA trace, and `-vv` adds every LLC frame.
+- `--query` probes the terminal: the BIND asks for the extended data
+  stream (PSERVIC byte 1 = X'80', as in the NSX32702 logmode) and, after
+  SDT, a Read Partition Query goes out. The log then shows the decoded
+  Query Reply (colours, highlighting, character sets, screen sizes, and
+  DFT file-transfer support) plus its raw hex, and `WHO` shows a summary.
+  If CM refuses that BIND or the query, or doesn't answer within 5 s,
+  snahost carries on without it.
 - `--sniff` logs every 802.2 frame on the wire.
 - `--screens` prints each screen as text.
 - `--version` prints the version.
@@ -218,6 +225,7 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `snahost/llc.py` | 802.3/80D5/802.2 frame codec, LLC2 link station (I/S/U frames, T1/Ti, REJ, go-back-N) |
 | `snahost/sna.py` | FID2 TH, RH, PIU, chaining/reassembly, BIND, XID0/XID3, control vectors, sense codes |
 | `snahost/ds3270.py` | 3270 data stream: screen builder, inbound parser, text renderer |
+| `snahost/query.py` | Read Partition Query and the Query Reply decoder |
 | `snahost/host.py` | the host: XID negotiation, PU and LU session state machines |
 | `snahost/app.py` | the demo application (HELP, TIME, WHO, ECHO, CLEAR, LOGOFF) |
 | `tests/test_loopback.py` | a simulated PS/2 that exercises the whole stack |
@@ -238,6 +246,11 @@ made that day. The current version is in `snahost/__init__.py`, and
 `--version` prints it.
 
 ## Possible next steps
+
+- A 3270-to-VT100 converter behind a second APPLID: SSH from the PS/2's
+  3270 session to another machine (to run a full-screen program such as
+  Claude Code), then IND$FILE file transfer to bring files back to OS/2.
+  `--query` is the first step: it shows what CM's emulator can display.
 
 - Add the PS/2 Model 55SX as a second PU, with both machines logged on at
   once.

@@ -47,7 +47,10 @@ class DemoApp:
     def start(self) -> bytes:
         i = self.info()
         self.lines = ["Session bound: LU %s at PU %s" % (
-            i.get("locaddr", "?"), i.get("pu", "?")), ""] + HELP
+            i.get("locaddr", "?"), i.get("pu", "?"))]
+        if "3270" in i:
+            self.lines.append("Terminal: " + i["3270"])
+        self.lines += [""] + HELP
         return self._screen()
 
     def handle(self, inb: Inbound) -> Tuple[Optional[bytes], bool]:

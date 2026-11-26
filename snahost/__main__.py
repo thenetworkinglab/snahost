@@ -58,6 +58,10 @@ def main(argv=None) -> int:
     p.add_argument("--uss", action="store_true",
                    help="show a USS logon screen; terminal types "
                    "LOGON APPLID(...) instead of being bound at once")
+    p.add_argument("--query", action="store_true",
+                   help="BIND with extended data stream and send a Read "
+                   "Partition Query; logs what the terminal supports "
+                   "(colours, highlighting, screen sizes, file transfer)")
     p.add_argument("--sniff", action="store_true",
                    help="log every 802.2 frame on the wire (promiscuous)")
     p.add_argument("--screens", action="store_true",
@@ -102,7 +106,7 @@ def main(argv=None) -> int:
                  plu_addr=int(a.plu_addr, 16) if a.plu_addr else None,
                  plu_odai=a.plu_odai, plu_swap=a.plu_swap,
                  xid=a.xid, reactlu=a.reactlu,
-                 uss=a.uss, show_screens=a.screens)
+                 uss=a.uss, query=a.query, show_screens=a.screens)
     host = Host(macs, tr.send, time.monotonic, cfg)
 
     log.info("snahost %s on %s  SAP %02X  LUs %s  APPLID %s", __version__,
