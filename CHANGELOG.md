@@ -13,6 +13,8 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   transfer) is logged. `WHO` shows a summary. snahost falls back to the
   plain BIND, or carries on without the reply, if CM refuses or stays
   silent.
+- **The real OS/2 1.3 EE Query Reply** as a test fixture, and what it
+  shows in the README.
 
 ## 2026.11.25-2
 

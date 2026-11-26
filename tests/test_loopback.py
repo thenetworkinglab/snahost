@@ -557,7 +557,32 @@ class SessionTests(unittest.TestCase):
         self.assertIn("Session bound", rig.pc.screens[-1])
 
 
+# The Query Reply OS/2 1.3 EE Communications Manager really sent (3270
+# session A, model 2, VGA): no DDM reply, so no DFT file transfer.
+CM_QUERY_REPLY = bytes.fromhex(
+    "88001781810100005000180103e80a6b03e80a6b080e0780001b81858200080e"
+    "000000000700000002b900250100f103c30136001181a600000b010000500018"
+    "0050001800168186000800f4f1f1f2f2f3f3f4f4f5f5f6f6f7f7000d81870400"
+    "f0f1f1f2f2f4f400078188000102000681990000000d818080818586878899a6"
+    "a8")
+
+
 class QueryTests(unittest.TestCase):
+    def test_decode_cm_reply(self):
+        caps = query.decode(CM_QUERY_REPLY)
+        self.assertEqual([q for q, _ in caps.replies],
+                         [0x81, 0x85, 0xA6, 0x86, 0x87, 0x88, 0x99, 0x80])
+        self.assertEqual(caps.default_size, (24, 80))
+        self.assertEqual(caps.alternate_size, (24, 80))
+        self.assertEqual(len(caps.colors), 8)
+        self.assertEqual(caps.highlights,
+                         ["default", "blink", "reverse", "underscore"])
+        self.assertTrue(caps.graphic_escape)
+        self.assertTrue(any("LCID F1 CGCSGID 963/310" in x for x in caps.lines))
+        self.assertIsNone(caps.ddm)
+        self.assertEqual(caps.summary(),
+                         "alt 24x80, 7 colours, blink/rev/uscore, GE yes, DFT no")
+
     def test_decode_sample_reply(self):
         caps = query.decode(SAMPLE_QUERY_REPLY)
         self.assertEqual(caps.default_size, (24, 80))

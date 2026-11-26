@@ -197,6 +197,16 @@ Learned on the first night with a PS/2 Model 70, in this order:
    USS messages are EBCDIC text with each line padded to 80 columns. While
    the SSCP owns the session, the status line shows `2B♀`.
 
+7. **What the 3270 emulator supports** (from `--query`, model 2 on VGA):
+   - Screen: 24x80, with the alternate size also 24x80.
+   - The 7 extended colours, and blink, reverse and underscore
+     highlighting.
+   - Graphic escape into a second character set, LCID `F1`: CGCSGID
+     963/310, the APL character set, which includes box-drawing
+     characters.
+   - No DDM query reply, so no DFT file transfer. `IND$FILE` transfers
+     would have to use the older screen-based (CUT) method.
+
 ## Troubleshooting
 
 - **Nothing from the PS/2 in `--sniff` output:** check the cabling, the
