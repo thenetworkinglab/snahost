@@ -46,8 +46,8 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   - **IND$FILE SEND (CM's SEND, PC to host), DFT mode:** Open FT:DATA for
     input, Set Cursor + Get until CM reports end of file, then the file
     is written through the gateway's ssh connection (`cat >`, or `cat >>`
-    for APPEND). ASCII transfers arrive as EBCDIC and are stored as UTF-8
-    with Unix line ends. Open and Get match x3270's TSO trace byte for
+    for APPEND). ASCII transfers arrive in code page 437 and are stored as
+    UTF-8; with CRLF, line ends become Unix ones. Open and Get match x3270's TSO trace byte for
     byte. Not yet tried on the PS/2.
   - **Scrollback:** PF19/PF20 page back and forward through the last
     2000 lines that scrolled off the top; any other key returns. PF1 now
@@ -78,6 +78,21 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 - **`ds3270.ScreenBuffer`:** applies Write and Erase/Write streams,
   including Set Attribute and Repeat to Address, onto a presentation
   space.
+
+### Fixed
+
+- **IND$FILE ASCII transfers translated in the wrong place.** CM's SEND
+  and RECEIVE pages say the host does the translating, so the PC sends
+  and expects its own code page, not EBCDIC. snahost now converts between
+  UTF-8 and code page 437, and adds or removes CR LF only with `CRLF`.
+- **A second SEND or RECEIVE in the same session failed** with "abandoned
+  (CM did not answer)". OS/2 1.3 CM never answers the last Close (of
+  `FT:MSG`), so the first transfer was still waiting for it. It now ends
+  when that Close is sent, and a stale transfer hands a new IND$FILE
+  command on instead of dropping it.
+- **The IND$FILE command stayed in the input line** after a transfer
+  until the next key (and Enter would have run it again). The last Close
+  now keeps the direction and the screen is redrawn straight away.
 
 ## 2026.11.25-2
 

@@ -199,6 +199,10 @@ class Command:
     def binary(self) -> bool:
         return "ASCII" not in self.options
 
+    @property
+    def crlf(self) -> bool:
+        return "CRLF" in self.options
+
     def paths(self) -> List[str]:
         """Where to look: TSO style uppercases everything, so the lower
         case form first, then the name as it came."""
@@ -218,11 +222,17 @@ def parse_command(text: str) -> Optional[Command]:
     return Command(m.group(1).upper(), name, opts)
 
 
-def text_for_host(data: bytes) -> bytes:
-    """ASCII transfers: a TSO host holds text in EBCDIC and the PC
-    converts it back, so send lines as EBCDIC with CR LF between them."""
+PC_CODEPAGE = "cp437"      # what OS/2 CM sends and expects for ASCII
+
+
+def text_for_pc(data: bytes, crlf: bool) -> bytes:
+    """ASCII transfers to the PC.  The host does the translating (CM's
+    SEND/RECEIVE: "Causes the host program to translate"), so the PC gets
+    its own code page, and CR LF line ends only with CRLF."""
     text = data.decode("utf-8", "replace").replace("\r\n", "\n")
-    return text.replace("\n", "\r\n").encode(EBCDIC, "replace")
+    if crlf:
+        text = text.replace("\n", "\r\n")
+    return text.encode(PC_CODEPAGE, "replace")
 
 
 # -- fetching the file ----------------------------------------------------
@@ -257,16 +267,12 @@ def store_argv(dest: Optional[str], path: str, append: bool) -> List[str]:
     return ["/bin/sh", "-c", script.replace("~/", "$HOME/")]
 
 
-def text_from_host(records: List[bytes]) -> bytes:
-    """ASCII transfers from the PC: CM sends the text as EBCDIC (it does
-    the translation itself).  Back to UTF-8 with Unix line ends; records
-    without line ends of their own are lines."""
-    text = b"".join(records).decode(EBCDIC, "replace")
-    if "\n" not in text and "\r" not in text and len(records) > 1:
-        text = "\n".join(r.decode(EBCDIC, "replace") for r in records)
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    if text and not text.endswith("\n"):
-        text += "\n"
+def text_from_pc(records: List[bytes], crlf: bool) -> bytes:
+    """ASCII transfers from the PC: its code page to UTF-8; with CRLF the
+    CR LF line ends become Unix ones and a DOS end-of-file ^Z goes."""
+    text = b"".join(records).decode(PC_CODEPAGE, "replace")
+    if crlf:
+        text = text.rstrip("\x1a").replace("\r\n", "\n")
     return text.encode("utf-8")
 
 
@@ -428,7 +434,7 @@ class Transfer:
             return
         data = self.fetch.data
         if not self.cmd.binary:
-            data = text_for_host(data)
+            data = text_for_pc(data, self.cmd.crlf)
         self.size = len(self.fetch.data)
         self.frames = Encoder().frames(data)
         log.info("%s: IND$FILE GET %s: %d bytes in %d frames", self.name,
@@ -568,10 +574,14 @@ class DftTransfer(Transfer):
     def wants_sf(self) -> bool:
         return self.state not in self.PRE
 
-    def _send_wsf(self, *bodies: bytes) -> None:
+    def _send_wsf(self, *bodies: bytes, cd: bool = True) -> None:
+        """cd=False: keep the direction (the gateway writes next)."""
         self.last = dft_wsf(*bodies)
         self.sent_at = self.clock()
-        self.send(self.last)
+        if cd:
+            self.send(self.last)
+        else:
+            self.send(self.last, False)
 
     def _abort(self, code: int, message: str) -> None:
         log.warning("%s: IND$FILE aborted: %s", self.name, message)
@@ -611,7 +621,7 @@ class DftTransfer(Transfer):
                                % (self.cmd.paths()[0], self.fetch.error))
         data = self.fetch.data
         if not self.cmd.binary:
-            data = text_for_host(data)
+            data = text_for_pc(data, self.cmd.crlf)
         self.size = len(self.fetch.data)
         self.records = [data[i:i + DFT_RECORD]
                         for i in range(0, len(data), DFT_RECORD)]
@@ -656,9 +666,13 @@ class DftTransfer(Transfer):
             self._send_wsf(*dft_insert(self.message.encode("ascii",
                                                            "replace")))
         elif self.state == "MSG":
+            # OS/2 1.3 CM never answers this last Close (x3270 does): its
+            # transfer program has already ended.  Done once it is sent,
+            # or the next SEND/RECEIVE would find this one still waiting.
+            # Keep the direction, as TSO does to write READY: the gateway
+            # redraws at once, clearing the command CM left in the field.
             self.state = "MSG_CLOSE"
-            self._send_wsf(dft_close())
-        elif self.state == "MSG_CLOSE":
+            self._send_wsf(dft_close(), cd=False)
             self.finished = True
         elif self.state == "P_CLOSE":
             self.state = "MSG_OPEN"
@@ -687,7 +701,7 @@ class DftTransfer(Transfer):
                      "%d records", self.name, self.cmd.name, self.size,
                      len(self.received))
             body = (b"".join(self.received) if self.cmd.binary
-                    else text_from_host(self.received))
+                    else text_from_pc(self.received, self.cmd.crlf))
             self.state = "P_STORE"
             self.store = Fetch(store_argv(self.dest, self.target,
                                           "APPEND" in self.cmd.options),

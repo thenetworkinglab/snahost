@@ -444,6 +444,8 @@ class TermApp:
                         "abandoned, back to the terminal", self.port.name)
             self.xfer.result = "abandoned (CM did not answer)"
             self._xfer_done()
+            if self._is_ind_file(inb, text):            # a new SEND/RECEIVE
+                return self._ind_file(inb, text)
             return None, False
         if self.xfer is not None:                       # CM's frame replies
             self.xfer.on_key(name)
@@ -521,7 +523,8 @@ class TermApp:
                 else indfile.Transfer)
         self.xfer = kind(
             cmd, self.dest,
-            lambda st: self.port.send_3270(st, cd=True, eb=self.cfg.xfer_eb),
+            lambda st, cd=True: self.port.send_3270(
+                st, cd=cd, eb=self.cfg.xfer_eb and cd),
             self.port.name, runner=self.cfg.fetch, clock=self.port.clock,
             start_delay=self.cfg.xfer_delay, erase=self.cfg.xfer_erase,
             pad=self.cfg.xfer_pad, query=self.cfg.xfer_query)

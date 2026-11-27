@@ -95,7 +95,8 @@ class FakePC:
             if piu.rh.eci:
                 if self.chain[:1] == bytes([query.CMD_WSF]):
                     self.requests.append("WSF")
-                    self.host_may_send = False
+                    if piu.rh.cdi:
+                        self.host_may_send = False
                     self._answer_query(piu)
                     return
                 self.requests.append("data")

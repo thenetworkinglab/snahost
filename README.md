@@ -280,9 +280,10 @@ ASCII), which CM shows as the result. TSO names are upper case, so the
 lower-case path is tried first, then the name as typed. A 2 KB program
 takes well under a second.
 
-- `BINARY` sends the file as it is. `ASCII CRLF` sends a text file
-  converted to EBCDIC with CR LF line ends, for CM to convert back
-  (untested so far).
+- `BINARY` sends the file as it is. With `ASCII` the host does the
+  translating, as CM's SEND and RECEIVE pages say ("Causes the host
+  program to translate"): snahost converts the UTF-8 text to the PC's
+  code page 437, and `CRLF` adds CR LF line ends (untested so far).
 - Without a destination (a `--term-cmd` with no `{dest}`), the file is
   read from the Mac, as the sudo user.
 - `SEND` works the same way the other round:
@@ -294,8 +295,9 @@ takes well under a second.
   snahost opens `FT:DATA` for input, asks CM for record after record
   (Set Cursor + Get) until CM reports end of file, then writes the file
   with `cat >` (or `cat >>` for `APPEND`) through the same ssh
-  connection. With `ASCII`, CM has already turned the text into EBCDIC,
-  so snahost turns it back into UTF-8 with Unix line ends. The lower-case
+  connection. With `ASCII`, the text arrives in code page 437 and is
+  stored as UTF-8; with `CRLF` too, CR LF line ends become Unix ones and
+  a trailing DOS end-of-file (^Z) is dropped. The lower-case
   path is used.
 - Each screen is laid out as real hosts write it (the VM/370 host in
   x3270's test traces, and the MVS 3.8 IND$FILE): the frame from position
@@ -378,7 +380,12 @@ Learned on the first night with a PS/2 Model 70, in this order:
    them, and gives up with TRANS010 ("host has not responded"). It does
    answer DFT structured fields (Open `FT:DATA`, Insert, Close), and
    shows the closing `FT:MSG` text as the result only if it is in ASCII;
-   in EBCDIC it prints junk under TRANS124.
+   in EBCDIC it prints junk under TRANS124. CM never answers the Close of
+   `FT:MSG` (x3270 does), so the transfer counts as finished once that
+   Close is sent; waiting for the reply made the next SEND or RECEIVE
+   look like CM had given up. That Close keeps the direction, as a TSO
+   host does to write `READY`, so the gateway redraws the screen at once
+   and the command CM typed into the input line is gone.
 
 ## Troubleshooting
 

@@ -668,9 +668,10 @@ class GatewayTests(unittest.TestCase):
         self.assertIn("file transfer: 2307 bytes sent", rig.pc.screens[-1])
         self.assertFalse(rig.pc.host_may_send)
 
-    def _dft_pc(self, rig, upload=b"", record=1000):
+    def _dft_pc(self, rig, upload=b"", record=1000, msg_close=True):
         """Answer the host's DFT fields as x3270's ft_dft.c does; returns
-        (opened channels, inserted message texts)."""
+        (opened channels, inserted message texts).  msg_close=False: like
+        OS/2 1.3 CM, never answer the Close of FT:MSG."""
         from snahost import indfile as f
         pc = rig.pc
         chans, msgs = [], []
@@ -725,10 +726,12 @@ class GatewayTests(unittest.TestCase):
                                + state["rec"].to_bytes(4, "big")
                                + bytes([0xC0, 0x80, 0x61])
                                + (len(part) + 5).to_bytes(2, "big") + part)
-                elif t == f.DFT_CLOSE:
-                    out = bytes([0xD0, 0x41, 0x09])
+                elif t == f.DFT_CLOSE and piu.rh.cdi:   # may answer
+                    if msg_close or chans[-1] != "FT:MSG ":
+                        out = bytes([0xD0, 0x41, 0x09])
                 i += n
-            reply(out)
+            if out is not None:
+                reply(out)
         pc._answer_query = answer
         return chans, msgs
 
@@ -762,6 +765,29 @@ class GatewayTests(unittest.TestCase):
                       rig.pc.screens[-1])
         self.assertFalse(rig.pc.host_may_send)
 
+    def test_second_transfer_when_cm_skips_the_last_close_reply(self):
+        """CM never answers the FT:MSG Close; the next SEND must still
+        start (it used to be taken as 'CM stopped answering')."""
+        stored = []
+
+        def runner(argv, input=None):
+            stored.append(input)
+            return 0, b"", b""
+        rig = self.connect(term=TermConfig(fetch=runner))
+        self._dft_pc(rig, b"first", msg_close=False)
+        self._run_xfer(rig, "IND$FILE PUT 'A.BIN' BINARY")
+        self.assertEqual(stored, [b"first"])
+        # redrawn at once, without waiting for a key: the command CM typed
+        # into the input field is gone before the person types again
+        self.assertIn("file transfer: 5 bytes received", rig.pc.screens[-1])
+        self.assertNotIn("IND$FILE", rig.pc.screens[-1])
+        self.assertEqual(rig.pc.violations, [])
+        self.assertFalse(rig.pc.host_may_send)
+        rig.advance(30.0)                   # the person takes a while
+        self._dft_pc(rig, b"second", msg_close=False)
+        self._run_xfer(rig, "IND$FILE PUT 'B.BIN' BINARY")
+        self.assertEqual(stored, [b"first", b"second"])
+
     def test_ind_file_put_ascii_append_and_write_error(self):
         stored = []
 
@@ -769,19 +795,32 @@ class GatewayTests(unittest.TestCase):
             stored.append((argv, input))
             return 1, b"", b"Permission denied"
         rig = self.connect(term=TermConfig(fetch=runner))
-        text = "line one\r\nline two\r\n".encode("cp037")
+        text = "caf\u00e9 one\r\nline two\r\n\x1a".encode("cp437")
         chans, msgs = self._dft_pc(rig, text, record=7)
         self._run_xfer(rig, "IND$FILE PUT 'NOTES.TXT' ASCII CRLF APPEND")
         argv, body = stored[0]
-        self.assertEqual(body, b"line one\nline two\n")
+        self.assertEqual(body, "caf\u00e9 one\nline two\n".encode())
         self.assertEqual(argv[-1], "cat >> 'notes.txt'")
         self.assertTrue(msgs[0].startswith(b"TRANS00 snahost: cannot write"))
         self.assertIn("Permission denied", rig.pc.screens[-1])
 
-    def test_text_from_host_records_without_line_ends(self):
+    def test_ind_file_get_ascii_dft(self):
+        """ASCII: the host translates, so the PC gets code page 437, with
+        CR LF line ends only when CRLF is given."""
+        text = "caf\u00e9\nline two\n".encode()
+        for opts, want in (("ASCII CRLF", b"caf\x82\r\nline two\r\n"),
+                           ("ASCII", b"caf\x82\nline two\n")):
+            rig = self.connect(term=TermConfig(
+                fetch=lambda a, input=None: (0, text, b"")))
+            chans, msgs = self._dft_pc(rig)
+            self._run_xfer(rig, "IND$FILE GET 'NOTES.TXT' " + opts)
+            self.assertEqual(b"".join(msgs[:-1]), want)
+            self.assertEqual(msgs[-1], b"TRANS03 File transfer complete")
+
+    def test_text_from_pc_without_crlf_keeps_bytes(self):
         from snahost import indfile as f
-        recs = [s.encode("cp037") for s in ("int main()", "{", "}")]
-        self.assertEqual(f.text_from_host(recs), b"int main()\n{\n}\n")
+        recs = [b"a\r\n", b"b\x1a"]
+        self.assertEqual(f.text_from_pc(recs, False), b"a\r\nb\x1a")
 
     def test_scrollback(self):
         rig = self.connect()
