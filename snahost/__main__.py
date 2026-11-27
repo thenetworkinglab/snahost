@@ -190,6 +190,8 @@ def main(argv=None) -> int:
     log.info("snahost %s on %s  SAP %02X  LUs %s  APPLID %s", __version__,
              a.interface,
              cfg.sap, ",".join("%02X" % x for x in cfg.locaddrs), cfg.applid)
+    log.info("screen %s%s", cfg.screen,
+             ", query" if cfg.query or cfg.screen == "auto" else "")
     if readings:
         log.info("CM destination address %s; answering on:",
                  a.cm_address.upper())

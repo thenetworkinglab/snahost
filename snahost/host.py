@@ -698,6 +698,7 @@ class Host:
         self.send_raw, self.clock = send_raw, clock
         self.cfg = cfg or Config()
         self.pus: Dict[Tuple[bytes, int], PuSession] = {}
+        self.last_xid: Dict[Tuple[bytes, int], bytes] = {}
         self.seen_at: Dict[bytes, int] = {}
         self.seen_encap = set()
         self.plu_found: Optional[Tuple[int, bool]] = None
@@ -784,8 +785,13 @@ class Host:
 
     def _on_xid(self, f: llc.Frame) -> None:
         desc = sna.describe_xid(f.info)
-        log.info("XID from %s SAP %02X: %s  [%s]", llc.mac_str(f.src),
-                 f.ssap, desc, f.info.hex() or "-")
+        # A secondary repeats its XID until the primary sends SABME (PCOMM:
+        # every ~54 ms); log a repeat only with -v.
+        repeat = self.last_xid.get((f.src, f.ssap)) == f.info
+        self.last_xid[(f.src, f.ssap)] = f.info
+        (trace.debug if repeat else log.info)(
+            "XID from %s SAP %02X: %s  [%s]", llc.mac_str(f.src), f.ssap,
+            desc, f.info.hex() or "-")
         if f.dsap == 0x00 or (f.info and f.info[0] == 0x81):
             self._reply_u(f, llc.U_XID, sna.IEEE_XID_CLASS2)
             return
@@ -842,7 +848,16 @@ class Host:
             return
         # In XID3 mode a null XID is only the opening move; wait for its XID3.
         opening = mode in ("xid3", "xid3-t4") and not f.info
-        if self.cfg.sabme == "auto" and pu.link.state == "DISC" and not opening:
+        if self.cfg.sabme != "auto" or pu.link.state != "DISC" or opening:
+            return
+        if f.info[:1] == b"\x02":
+            # XID format 0, node type 2: a PU 2.0 (IBM Personal
+            # Communications), always the secondary.  It re-sends its XID
+            # until the host sends SABME, so send it now.
+            log.info("PU 2.0 XID: sending SABME")
+            pu.sabme_at = None
+            pu.link.connect()
+        elif pu.sabme_at is None:      # repeated XIDs must not push it back
             pu.sabme_at = self.clock() + self.cfg.sabme_delay
 
     def tick(self) -> None:

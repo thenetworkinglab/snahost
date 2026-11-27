@@ -320,6 +320,26 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(rig.pc.link.up)
         self.assertIn("SNAHOST", rig.pc.screens[-1])
 
+    def test_pu20_xid_gets_sabme_at_once(self):
+        # IBM Personal Communications 4.0 (PU 2.0, XID0 node type 2,
+        # IDBLK 061) repeats its XID every ~54 ms until the host sends SABME.
+        rig = Rig()
+        rig.pc.send_u(llc.U_XID, 0x04, bytes.fromhex("020606100000"))
+        rig.pump()
+        self.assertTrue(rig.pc.link.up)
+        self.assertIn("ACTPU", rig.pc.requests)
+
+    def test_repeated_xids_do_not_delay_sabme(self):
+        rig = Rig()
+        xid = sna.build_xid0(1, 0x05D, 1)          # not a PU 2.0: timer path
+        for _ in range(40):                         # 2 s of XIDs, 50 ms apart
+            rig.pc.send_u(llc.U_XID, 0x04, xid)
+            rig.advance(0.05, step=0.05)
+            if rig.pc.link.up:
+                break
+        self.assertTrue(rig.pc.link.up)
+        self.assertLessEqual(rig.now[0], 1.3)
+
     def test_lost_iframe_recovered(self):
         dropped = []
 

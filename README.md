@@ -347,6 +347,32 @@ takes well under a second.
 3. **Start Communications Manager** with that configuration. In the 3270
    window, Enter is right Ctrl, Reset is left Ctrl, and PF1–12 are F1–12.
 
+## IBM Personal Communications 4.0 for Windows 3.1x
+
+PCOMM works too, as a PU 2.0 (XID format 0, node type 2), and with
+`--screen auto` it can use its bigger screen sizes.
+
+1. **802.2 under DOS.** PCOMM's `VSLAND.386` needs the IBM LAN Support
+   Program (LSP 1.3x) loaded from `CONFIG.SYS`: `PROTMAN.DOS`, the card's
+   NDIS2 driver (`SMCMAC.DOS` for an SMC/WD 8003E/A), `DXMA0MOD.SYS`,
+   `DXME0MOD.SYS` (802.2 over Ethernet), then `NETBIND` in
+   `AUTOEXEC.BAT`. Without it PCOMM reports VSLAND010 and PCSDLC010.
+2. **Its own PROTOCOL.INI.** Keep LSP's files in their own directory
+   (`PROTMAN.DOS /I:C:\LSP`), with `[DXME0_MOD] Bindings=` naming the
+   card's section. On Windows for Workgroups 3.11, a separate boot-menu
+   entry with LSP alone and Windows started as `WIN /N` keeps WfW's
+   network out of the way.
+3. **The card's shared RAM.** On Micro Channel the driver uses the
+   card's POS settings, and warns if `PROTOCOL.INI` differs. Put the
+   real address in `RAMADDRESS` (the boot message shows it), and keep
+   EMM386 off it (for example `X=C000-C3FF`). If EMM386 maps upper memory
+   over the card's buffer, PCOMM shows a communication check (686) and
+   nothing goes out on the wire.
+4. **Session.** LAN via IEEE 802.2, S/390, destination address
+   `4000ECA20080`, remote and local SAP 04, LU number 2, host code page
+   037, no data compression. PIU size 265, PU ID and Block ID can stay at
+   their defaults.
+
 ## What real OS/2 1.3 EE Communications Manager needed
 
 Learned on the first night with a PS/2 Model 70, in this order:

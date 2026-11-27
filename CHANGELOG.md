@@ -90,6 +90,11 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
 ### Fixed
 
+- **A PU 2.0 waited 11 seconds for SABME.** IBM Personal Communications
+  re-sends its XID every 54 ms until the host sends SABME, and each XID
+  pushed snahost's one-second timer back. snahost now sends SABME as soon
+  as it sees a format 0, node type 2 XID, the timer no longer moves, and
+  repeated XIDs are logged only with `-v`.
 - **IND$FILE ASCII transfers translated in the wrong place.** CM's SEND
   and RECEIVE pages say the host does the translating, so the PC sends
   and expects its own code page, not EBCDIC. snahost now converts between
