@@ -360,6 +360,26 @@ takes well under a second.
 PCOMM works too, as a PU 2.0 (XID format 0, node type 2), and with
 `--screen auto` it can use its bigger screen sizes.
 
+**Where to find the software:**
+
+- **PCOMM 4.0:** on the Internet Archive at
+  <https://archive.org/details/pcomm-4.0>.
+- **IBM LAN Support Program 1.38** (the DOS 802.2 drivers PCOMM needs)
+  came as a separately installable disk in the IBM OS/2 LAN Server 3.0
+  ServicePak IP07060 (1995). A copy is on the "OS/2 Shareware BBS" CD
+  archived at discmaster.textfiles.com: the
+  [ServicePak readme](https://discmaster.textfiles.com/view/21562/29-Fixes_o.zip/ip07060.inf)
+  and the
+  [ServicePak itself](https://discmaster.textfiles.com/browse/21562/29-Fixes_o.zip/ip07060a.zip).
+  The LSP disk is
+  [`LSP138B1.DSK`](https://discmaster.textfiles.com/browse/21562/29-Fixes_o.zip/ip07060a.zip/LSP138B1.DSK),
+  a SaveDskF image (volume label `IBMA2305L1`, a 720 KB disk).
+  LOADDSKF can write it to a floppy, or discmaster serves each file on
+  it separately. It has `DXMA0MOD.SYS`, `DXME0MOD.SYS`, `PROTMAN.DOS`,
+  `NETBIND.COM` and the `DXMAID` installer, but no NDIS driver for
+  Ethernet cards: use the card's own (Windows for Workgroups 3.11 already
+  has `SMCMAC.DOS` for the SMC/WD EtherCard Plus).
+
 1. **802.2 under DOS.** PCOMM's `VSLAND.386` needs the IBM LAN Support
    Program (LSP 1.3x) loaded from `CONFIG.SYS`: `PROTMAN.DOS`, the card's
    NDIS2 driver (`SMCMAC.DOS` for an SMC/WD 8003E/A), `DXMA0MOD.SYS`,
