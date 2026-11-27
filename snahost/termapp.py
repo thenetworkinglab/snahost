@@ -2,7 +2,7 @@
 """A 3270-to-VT100 protocol converter: runs a terminal program (normally
 ssh) on a pseudo-terminal and shows it on the 3270 session.
 
-Screen layout (24x80):
+Screen layout (24x80; a bigger screen from --screen grows the same way):
     rows 0-21   the program's 22x80 terminal, one protected field
     row 22      status line (key help, or session details with PF1)
     row 23      ===> input field, 73 characters
@@ -34,7 +34,7 @@ from .ds3270 import A_HIGH, A_NODISP, A_PROT, IC, RA, SBA, SF, enc_addr, enc_att
 
 log = logging.getLogger("snahost")
 
-ROWS, COLS = 24, 80
+ROWS, COLS = 24, 80                        # the default layout (Model 2)
 TROWS = 22                                 # terminal rows shown
 STATUS = TROWS * COLS                      # 1760: status line attribute
 PROMPT = 23 * COLS                         # 1840: "===>" attribute
@@ -250,7 +250,8 @@ def row_stream(t: vt.Terminal, r: int, ge: bool = False,
     last = len(cells)
     while last > 0 and cells[last - 1][0] == 0x40 and cells[last - 1][2] == 0:
         last -= 1
-    out = bytearray([SBA]) + enc_addr(r * COLS)
+    cols = t.cols
+    out = bytearray([SBA]) + enc_addr(r * cols)
     out += bytes([SA, XA_ALL, 0x00])
     cur = (None, 0)
     for b, color, hl, via_ge in cells[:last]:
@@ -265,13 +266,13 @@ def row_stream(t: vt.Terminal, r: int, ge: bool = False,
         if via_ge:
             out.append(ds3270.GE)
         out.append(b)
-    if last < COLS:
+    if last < cols:
         if cur != (None, 0):
             out += bytes([SA, XA_ALL, 0x00])
-        if COLS - last > 4:
-            out += bytes([RA]) + enc_addr((r + 1) * COLS) + b"\x40"
+        if cols - last > 4:
+            out += bytes([RA]) + enc_addr((r + 1) * cols) + b"\x40"
         else:
-            out += b"\x40" * (COLS - last)
+            out += b"\x40" * (cols - last)
     return bytes(out)
 
 
@@ -329,7 +330,7 @@ class TermApp:
         self.port, self.cfg = port, cfg
         self.flow = cfg.flow
         self.dest = dest or cfg.dest
-        self.vt = vt.Terminal(TROWS, COLS)
+        self._layout(ROWS, COLS, False)
         self.proc = None
         self.state = "ASK" if (cfg.needs_dest() and not self.dest) else "RUN"
         self.status_mode = "keys"
@@ -357,8 +358,26 @@ class TermApp:
             self.proc is not None and self.state == "RUN"
             and self.proc.echo_off())
 
+    def _layout(self, rows: int, cols: int, alt: bool) -> None:
+        """Positions for a rows x cols screen: the terminal above, then
+        the status line, then ===> and the input field."""
+        self.rows, self.cols, self.alt = rows, cols, alt
+        self.trows = rows - 2
+        self.status_at = self.trows * cols
+        self.prompt_at = (rows - 1) * cols
+        self.input_sf = self.prompt_at + 5
+        self.input_at = self.input_sf + 1
+        self.end_sf = rows * cols - 1
+        self.erase_cmd = (ds3270.CMD_ERASE_WRITE_ALT if alt
+                          else ds3270.CMD_ERASE_WRITE)
+        self.vt = vt.Terminal(self.trows, cols)
+
     # -- lifecycle ----------------------------------------------------------
     def start(self) -> None:
+        rows, cols = getattr(self.port, "screen_size", (ROWS, COLS))
+        if (rows, cols) != (self.rows, self.cols):
+            self._layout(rows, cols, bool(getattr(self.port, "alt_screen",
+                                                  False)))
         now = self.port.clock()
         if self.state == "ASK":
             self._say("%s: snahost 3270-to-terminal gateway\r\n\r\n"
@@ -378,7 +397,7 @@ class TermApp:
         log.info("%s: starting %s", self.port.name, " ".join(argv))
         spawn = self.cfg.spawn or _default_spawn
         try:
-            self.proc = spawn(argv, TROWS, COLS, self.cfg.term)
+            self.proc = spawn(argv, self.trows, self.cols, self.cfg.term)
         except Exception as e:                       # noqa: BLE001
             log.warning("%s: cannot start %s: %s", self.port.name, argv[0], e)
             self._say("\r\nsnahost: cannot start %s: %s\r\n" % (argv[0], e))
@@ -555,8 +574,8 @@ class TermApp:
             first = len(self.vt.history) - self.scroll + 1
             self.status_msg = ("Scrollback: lines %d-%d of %d   PF19=back "
                                "PF20=fwd, other keys return" % (
-                                   first, first + TROWS - 1,
-                                   len(self.vt.history) + TROWS))
+                                   first, first + self.trows - 1,
+                                   len(self.vt.history) + self.trows))
         elif self.status_msg.startswith("Scrollback"):
             self.status_msg = ""
         self.status_dirty = True
@@ -577,7 +596,7 @@ class TermApp:
 
     def _input_text(self, inb: ds3270.Inbound) -> str:
         for addr, t in inb.fields:
-            if INPUT_SF <= addr <= INPUT + 1 or addr == -1:
+            if self.input_sf <= addr <= self.input_at + 1 or addr == -1:
                 return t
         return ""
 
@@ -691,15 +710,14 @@ class TermApp:
         if self.vt.bell:
             wcc |= 0x04                           # sound alarm
             self.vt.bell = False
-        out = bytearray([ds3270.CMD_ERASE_WRITE if full else ds3270.CMD_WRITE,
-                         wcc])
-        rows = range(TROWS) if full else sorted(self.vt.take_dirty())
+        out = bytearray([self.erase_cmd if full else ds3270.CMD_WRITE, wcc])
+        rows = range(self.trows) if full else sorted(self.vt.take_dirty())
         if full:
             self.vt.take_dirty()
         self._keep_view()
         if self.scroll:                    # scrolled back: show the view,
             self.vt.take_dirty()           # not the live rows
-            rows = range(TROWS) if full else []
+            rows = range(self.trows) if full else []
         for r in rows:
             out += row_stream(self.vt, r, self.use_ge,
                               self._view_row(r) if self.scroll else None)
@@ -709,18 +727,18 @@ class TermApp:
             out += self._frame(hidden)
             self.input_hidden = hidden
         elif final and hidden != self.input_hidden:
-            out += bytes([SBA]) + enc_addr(INPUT_SF) + bytes(
+            out += bytes([SBA]) + enc_addr(self.input_sf) + bytes(
                 [SF, enc_attr(A_NODISP if hidden else 0)])
             self.input_hidden = hidden
         if full or self.status_dirty:
             out += self._status()
             self.status_dirty = False
         if final and self.clear_input and not full:
-            out += bytes([SBA]) + enc_addr(INPUT) + bytes([RA]) + \
-                enc_addr(END_SF) + b"\x00"
+            out += bytes([SBA]) + enc_addr(self.input_at) + bytes([RA]) + \
+                enc_addr(self.end_sf) + b"\x00"
         if final:
             self.clear_input = False
-            out += bytes([SBA]) + enc_addr(INPUT) + bytes([IC])
+            out += bytes([SBA]) + enc_addr(self.input_at) + bytes([IC])
         self.need_full = False
         self.last_send = now
         if final:
@@ -731,11 +749,12 @@ class TermApp:
 
     def _frame(self, hidden: bool) -> bytes:
         out = bytearray()
-        out += bytes([SBA]) + enc_addr(PROMPT) + bytes([SF, enc_attr(
+        out += bytes([SBA]) + enc_addr(self.prompt_at) + bytes([SF, enc_attr(
             A_PROT | A_HIGH)]) + "===>".encode(ds3270.EBCDIC)
-        out += bytes([SBA]) + enc_addr(INPUT_SF) + bytes(
+        out += bytes([SBA]) + enc_addr(self.input_sf) + bytes(
             [SF, enc_attr(A_NODISP if hidden else 0)])
-        out += bytes([SBA]) + enc_addr(END_SF) + bytes([SF, enc_attr(A_PROT)])
+        out += bytes([SBA]) + enc_addr(self.end_sf) + bytes(
+            [SF, enc_attr(A_PROT)])
         return bytes(out)
 
     def _status(self) -> bytes:
@@ -746,11 +765,11 @@ class TermApp:
         elif self.status_mode == "info":
             text = "%s %s  %dx%d  %s  PF1=keys" % (
                 self.applid, self.dest or " ".join(self.cfg.command),
-                TROWS, COLS, self.vt.title)
+                self.trows, self.cols, self.vt.title)
         else:
             text = KEY_HELP
-        text = text[:COLS - 1].ljust(COLS - 1)
-        return (bytes([SBA]) + enc_addr(STATUS)
+        text = text[:self.cols - 1].ljust(self.cols - 1)
+        return (bytes([SBA]) + enc_addr(self.status_at)
                 + bytes([SF, enc_attr(A_PROT), SA, XA_COLOR, TURQUOISE])
                 + bytes(to_ebcdic(c) for c in text))
 

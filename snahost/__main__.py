@@ -10,10 +10,20 @@ import sys
 import time
 
 from . import __version__, llc
-from .host import Config, Host
+from .host import Config, Host, parse_screen
 from .termapp import TermConfig
 
 log = logging.getLogger("snahost")
+
+
+def _screen_arg(s: str) -> str:
+    if s.lower() == "auto":
+        return "auto"
+    try:
+        return "%dx%d" % parse_screen(s)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(
+            str(e) if "x" in s.lower() else "use auto or ROWSxCOLS, e.g. 43x80")
 
 
 def main(argv=None) -> int:
@@ -64,6 +74,12 @@ def main(argv=None) -> int:
                    help="BIND with extended data stream and send a Read "
                    "Partition Query; logs what the terminal supports "
                    "(colours, highlighting, screen sizes, file transfer)")
+    p.add_argument("--screen", default="24x80", type=_screen_arg,
+                   metavar="SIZE",
+                   help="3270 screen size: 24x80 (default); auto = the "
+                   "alternate size the terminal reports (implies --query; "
+                   "for PCOMM's 32x80, 43x80, 27x132 ...); or ROWSxCOLS "
+                   "as a fixed alternate size")
     g = p.add_argument_group(
         "terminal gateway",
         "offer a second application that runs a terminal program (ssh) on "
@@ -156,7 +172,8 @@ def main(argv=None) -> int:
                  plu_addr=int(a.plu_addr, 16) if a.plu_addr else None,
                  plu_odai=a.plu_odai, plu_swap=a.plu_swap,
                  xid=a.xid, reactlu=a.reactlu,
-                 uss=a.uss, query=a.query, show_screens=a.screens)
+                 uss=a.uss, query=a.query, show_screens=a.screens,
+                 screen=a.screen)
     if a.ssh or a.term_cmd or a.ssh_dest:
         cfg.term = TermConfig(dest=a.ssh_dest, term=a.term_type,
                               flow=a.term_flow, max_hold=a.term_hold,

@@ -148,6 +148,13 @@ Other options:
   DFT file-transfer support) plus its raw hex, and `WHO` shows a summary.
   If CM refuses that BIND or the query, or doesn't answer within 5 s,
   snahost carries on without it.
+- `--screen auto` uses a bigger screen when the terminal has one. The
+  BIND leaves the alternate screen size to the terminal (screen size
+  X'03'), the Query Reply says what it is, and the SSH gateway is laid
+  out to fill it, for example 41 terminal rows on PCOMM's 43x80 or 132
+  columns on 27x132. It implies `--query`. A 24x80 terminal such as OS/2
+  1.3 CM stays at 24x80. `--screen 43x80` (any ROWSxCOLS) sets the
+  alternate size without asking. The default is `24x80`.
 - `--sniff` logs every 802.2 frame on the wire.
 - `--screens` prints each screen as text.
 - `--version` prints the version.
@@ -177,7 +184,8 @@ fixes it, and `--term-cmd` runs a different command, for example
 `--term-cmd "zsh -l"` for a shell on the Mac itself.
 
 **The screen:** rows 1–22 are the remote terminal (22x80), row 23 is a
-status line, and row 24 is the `===>` input line.
+status line, and row 24 is the `===>` input line. With `--screen auto` on
+a bigger screen, the remote terminal gets every row but the last two.
 
 **Keys.** A 3270 sends nothing until ENTER or a PF/PA key, so:
 

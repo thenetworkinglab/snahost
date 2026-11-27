@@ -14,7 +14,8 @@ from snahost import ds3270, sna, termapp, vt                # noqa: E402
 from snahost.host import Config                             # noqa: E402
 from snahost.sna import PIU, RH, TH                         # noqa: E402
 from snahost.termapp import TermConfig                      # noqa: E402
-from test_loopback import CM_QUERY_REPLY, Rig               # noqa: E402
+from test_loopback import (CM_QUERY_REPLY, SAMPLE_QUERY_REPLY,  # noqa: E402
+                           Rig, _qr)
 
 INPUT = termapp.INPUT
 
@@ -1037,6 +1038,118 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(len(rig.procs), 1)
         self.assertIn("===>", rig.pc.screens[-1])
         self.assertEqual(rig.pc.violations, [])
+
+
+def _reply_with_alternate(rows, cols):
+    """SAMPLE_QUERY_REPLY (43x80 alternate) with another alternate size."""
+    a6 = _qr(0xA6, "0000 0b01 00 0050 0018 %04x %04x".replace(" ", "")
+             % (cols, rows))
+    old = _qr(0xA6, "0000 0b01 00 0050 0018 0050 002b".replace(" ", ""))
+    assert old in SAMPLE_QUERY_REPLY
+    return SAMPLE_QUERY_REPLY.replace(old, a6)
+
+
+class ScreenSizeTests(unittest.TestCase):
+    """--screen: bigger 3270 screens (PCOMM's 32x80, 43x80, 27x132 ...)."""
+
+    def connect(self, alt, reply=None, **cfg):
+        rig = GatewayRig(**cfg)
+        rig.pc.buffer = ds3270.ScreenBuffer(alt=alt)   # the PC's terminal
+        if reply is not None:
+            rig.pc.query_reply = reply
+        rig.bring_up()
+        rig.logon("LOGON APPLID(SSH) DATA(user@devbox)")
+        rig.advance(1.0)
+        return rig
+
+    def test_bind_screen_size_bytes(self):
+        ps = sna.build_bind("SSH", ext_ds=True, query_size=True)[14:26]
+        self.assertEqual(ps.hex(), "028000000000000000000300")
+        ps = sna.build_bind("SSH", 27, 132)[14:26]
+        self.assertEqual(ps.hex(), "02000000000018501b847f00")
+        ps = sna.build_bind("SSH")[14:26]
+        self.assertEqual(ps.hex(), "020000000000185000007e00")
+
+    def test_14_bit_addresses_past_4095(self):
+        for a in (0, 1919, 4095, 4096, 9919, 0x3FFF):
+            self.assertEqual(ds3270.dec_addr(ds3270.enc_addr(a)), a)
+        self.assertEqual(ds3270.enc_addr(9919), bytes([0x26, 0xBF]))
+
+    def test_auto_uses_the_alternate_size(self):
+        rig = self.connect((43, 80), screen="auto")
+        self.assertEqual(rig.pc.bind_rus[-1][24], 0x03)
+        self.assertIn("WSF", rig.pc.requests)          # auto implies query
+        self.assertEqual(rig.procs[0].size, (41, 80))  # ssh's window
+        self.assertEqual((rig.pc.buffer.rows, rig.pc.buffer.cols), (43, 80))
+        self.assertTrue(rig.pc.buffer.line(42).startswith(" ===>"))
+        self.assertIn("PF1=More", rig.pc.buffer.line(41))
+        rig.pc.type_enter("ls", field_addr=42 * 80 + 6)
+        rig.pump()
+        rig.advance(0.2)
+        self.assertEqual(rig.procs[0].written[:2], [b"ls", b"\r"])
+        rig.output(b"\x1b[41;1Hbottom")
+        rig.pc.press(0x6E)                             # PA2: show it
+        rig.pump()
+        rig.advance(1.0)
+        self.assertEqual(rig.pc.buffer.line(40).rstrip(), "bottom")
+        self.assertEqual(rig.pc.buffer.rows, 43)       # still alternate
+        self.assertEqual(rig.pc.violations, [])
+
+    def test_auto_132_columns(self):
+        rig = self.connect((27, 132), _reply_with_alternate(27, 132),
+                           screen="auto")
+        self.assertEqual(rig.procs[0].size, (25, 132))
+        self.assertTrue(rig.pc.buffer.line(26).startswith(" ===>"))
+
+    def test_auto_62x160_uses_14_bit_addresses(self):
+        rig = self.connect((62, 160), _reply_with_alternate(62, 160),
+                           screen="auto")
+        self.assertEqual(rig.procs[0].size, (60, 160))
+        self.assertTrue(rig.pc.buffer.line(61).startswith(" ===>"))
+        rig.pc.type_enter("pwd", field_addr=61 * 160 + 6)
+        rig.pump()
+        rig.advance(0.2)
+        self.assertEqual(rig.procs[0].written[:2], [b"pwd", b"\r"])
+
+    def test_auto_on_a_24x80_terminal_stays_24x80(self):
+        rig = self.connect((24, 80), CM_QUERY_REPLY, screen="auto")
+        self.assertEqual(rig.procs[0].size, (22, 80))
+        self.assertEqual(rig.pc.buffer.rows, 24)
+        self.assertTrue(rig.pc.buffer.line(23).startswith(" ===>"))
+
+    def test_auto_bind_refused_falls_back_to_24x80(self):
+        rig = GatewayRig(screen="auto")
+
+        def policy(daf, oaf, odai):
+            ru = rig.pc.bind_rus[-1]
+            return 0x08210000 if ru[24] == 0x03 else None
+        rig.pc.bind_policy = policy
+        rig.bring_up()
+        rig.logon("LOGON APPLID(SSH) DATA(user@devbox)")
+        rig.advance(1.0)
+        self.assertEqual([ru[24] for ru in rig.pc.bind_rus], [0x03, 0x7E])
+        self.assertEqual(rig.procs[0].size, (22, 80))
+
+    def test_fixed_size_without_query(self):
+        rig = self.connect((27, 132), screen="27x132")
+        self.assertEqual(rig.pc.bind_rus[-1][24], 0x7F)
+        self.assertNotIn("WSF", rig.pc.requests)
+        self.assertEqual(rig.procs[0].size, (25, 132))
+        self.assertEqual((rig.pc.buffer.rows, rig.pc.buffer.cols), (27, 132))
+
+    def test_default_is_unchanged(self):
+        rig = self.connect((43, 80), query=True)      # PC could do 43x80
+        self.assertEqual(rig.pc.bind_rus[-1][24], 0x7E)
+        self.assertEqual(rig.procs[0].size, (22, 80))
+        self.assertEqual(rig.pc.buffer.rows, 24)
+
+    def test_screen_arg(self):
+        from snahost.__main__ import _screen_arg
+        self.assertEqual(_screen_arg("AUTO"), "auto")
+        self.assertEqual(_screen_arg("43X80"), "43x80")
+        for bad in ("12x40", "big", "200x200"):
+            with self.assertRaises(Exception):
+                _screen_arg(bad)
 
 
 class RealPtyTests(unittest.TestCase):

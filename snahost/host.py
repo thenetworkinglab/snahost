@@ -49,10 +49,25 @@ class Config:
     uss: bool = False            # show a USS logon screen instead of auto-BIND
     query: bool = False          # extended-data-stream BIND + Read Partition Query
     query_timeout: float = 5.0
+    # 3270 screen size: "24x80"; "auto" = alternate size from the Query
+    # Reply (BIND screen size X'03'); or "ROWSxCOLS" as a fixed alternate
+    screen: str = "24x80"
     # 3270-to-terminal converter (e.g. ssh) offered as a second application
     term: Optional[TermConfig] = None
     term_applid: str = "SSH"
     show_screens: bool = False
+
+
+def parse_screen(s: str) -> Tuple[int, int]:
+    """"43x80" -> (43, 80).  ValueError unless it is at least 24x80 and
+    small enough for 14-bit addresses."""
+    r, _, c = s.lower().partition("x")
+    rows, cols = int(r), int(c)
+    if rows < 24 or cols < 80 or rows * cols > 0x3FFF or rows > 255 \
+            or cols > 255:
+        raise ValueError("screen size %s: need at least 24x80, at most "
+                         "16383 positions" % s)
+    return rows, cols
 
 
 class LuSession:
@@ -66,7 +81,12 @@ class LuSession:
         self.slu_cap: Optional[int] = None
         self.reactlu_at: Optional[float] = None
         self.reactlu_count = 0
-        self.ext_ds = pu.host.cfg.query     # BIND with extended data stream
+        cfg = pu.host.cfg
+        self.screen_mode = cfg.screen.lower()
+        # BIND with extended data stream (and so query): auto needs it
+        self.ext_ds = cfg.query or self.screen_mode == "auto"
+        self.screen_size: Tuple[int, int] = (24, 80)  # what apps draw on
+        self.alt_screen = False             # draw with Erase/Write Alternate
         self.query_at: Optional[float] = None
         self.caps: Optional[query.Capabilities] = None
         self.queried = False
@@ -247,8 +267,13 @@ class LuSession:
         self.logged_off = False
         daf, oaf, _ = self.lulu
         self.pu.reset_snf(daf, oaf)
+        mode = self.screen_mode
+        rows, cols = parse_screen(mode) if mode != "auto" else (24, 80)
+        auto = mode == "auto" and self.ext_ds
+        self.screen_size, self.alt_screen = (rows, cols), (rows, cols) != (24, 80)
         self._send_lulu(sna.sc_rh(),
-                        sna.build_bind(self.applid, ext_ds=self.ext_ds),
+                        sna.build_bind(self.applid, rows, cols,
+                                       ext_ds=self.ext_ds, query_size=auto),
                         on_rsp=self._bind_rsp)
 
     def _bind_rsp(self, rsp: PIU) -> None:
@@ -264,6 +289,10 @@ class LuSession:
                 self.bind()
             elif rsp.sense[0] == 0x80:
                 log.warning("%s: no address pair left to try", self.name)
+            elif self.screen_mode != "24x80":
+                log.info("%s: retrying BIND with a 24x80 screen", self.name)
+                self.screen_mode = "24x80"
+                self.bind()
             elif self.ext_ds:
                 log.info("%s: retrying BIND without extended data stream "
                          "(no query)", self.name)
@@ -362,9 +391,23 @@ class LuSession:
         self.query_at = None
         if caps is not None:
             self.caps = caps
+            self._pick_screen(caps)
         if waiting and self.state == "DATA" and self.app is not None:
             self.direction_ours = True     # a refused/unanswered query: ours
             self._start_app()
+
+    def _pick_screen(self, caps: query.Capabilities) -> None:
+        """--screen auto: the BIND left the alternate size to the terminal;
+        use it if it is bigger than 24x80."""
+        if self.screen_mode != "auto" or not self.ext_ds:
+            return
+        alt = caps.alternate_size or caps.usable_area
+        if alt and alt[0] >= 24 and alt[1] >= 80 and alt != (24, 80) \
+                and alt[0] * alt[1] <= 0x3FFF:
+            self.screen_size, self.alt_screen = alt, True
+        log.info("%s: screen %dx%d%s", self.name, *self.screen_size,
+                 " (alternate, from the Query Reply)" if self.alt_screen
+                 else "")
 
     def session_info(self) -> Dict[str, str]:
         return {"applid": self.applid,
@@ -375,6 +418,7 @@ class LuSession:
                 "peer SAP": "%02X" % self.pu.rsap,
                 "XID": self.pu.peer_xid_desc or "(none)",
                 "FID2": self._plu_desc(),
+                "screen": "%dx%d" % self.screen_size,
                 **({"3270": self.caps.summary() if self.caps else
                     "no Query Reply"} if self.queried else {}),
                 "LLC2": "%d frames in, %d out" % (self.pu.link.frames_in,
@@ -391,7 +435,8 @@ class LuSession:
         """eb: end the bracket instead of passing the direction (the
         terminal then begins the next one)."""
         if self.pu.host.cfg.show_screens:
-            log.info("%s screen out:\n%s", self.name, ds3270.render(stream))
+            log.info("%s screen out:\n%s", self.name,
+                     ds3270.render(stream, *self.screen_size))
         daf, oaf, odai = self.lulu
         self.pu.send_chain(daf, oaf, stream, bb=self.need_bb,
                            cd=cd and not eb, eb=eb, odai=odai)

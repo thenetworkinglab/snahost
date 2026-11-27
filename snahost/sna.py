@@ -303,17 +303,23 @@ def notify_slu_capability(ru: bytes) -> Optional[int]:
 
 
 def build_bind(plu_name: str, rows: int = 24, cols: int = 80,
-               ext_ds: bool = False) -> bytes:
+               ext_ds: bool = False, query_size: bool = False) -> bytes:
     """Non-negotiable BIND for an LU type 2 (3270 display) session.
     Same shape as the classic SNX32702 / D4B32782 logmode:
     FM/TS profile 3, PRIPROT B1, SECPROT 90, COMPROT 3080, RUSIZES 8585,
     no pacing, PSERVIC 02000000000018500000 7E00 (24x80).
     ext_ds sets the high bit of PSERVIC byte 1 (02800000...), as in the
     NSX32702 logmode: extended data stream, so the terminal accepts
-    Write Structured Field, including Read Partition Query."""
+    Write Structured Field, including Read Partition Query.
+    rows x cols other than 24x80 is the alternate size (screen size
+    X'7F', as SNX32705 does for 27x132).  query_size: screen size X'03',
+    default 24x80 and the alternate whatever the terminal's Query Reply
+    says (the D4A32XX3-style "any model" logmode); needs ext_ds."""
     ru = bytearray([0x31, 0x01, 0x03, 0x03, 0xB1, 0x90, 0x30, 0x80,
                     0x00, 0x00, 0x85, 0x85, 0x00, 0x00])
-    if (rows, cols) == (24, 80):
+    if query_size:
+        ru += bytes([0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x03, 0])
+    elif (rows, cols) == (24, 80):
         ru += bytes([0x02, 0, 0, 0, 0, 0, 0x18, 0x50, 0, 0, 0x7E, 0])
     else:      # default 24x80, alternate as given
         ru += bytes([0x02, 0, 0, 0, 0, 0, 0x18, 0x50, rows, cols, 0x7F, 0])

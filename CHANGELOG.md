@@ -78,6 +78,15 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 - **`ds3270.ScreenBuffer`:** applies Write and Erase/Write streams,
   including Set Attribute and Repeat to Address, onto a presentation
   space.
+- **`--screen` for bigger 3270 screens.** `--screen auto` sends the BIND
+  with screen size X'03' (default 24x80, the alternate size taken from
+  the Query Reply) and implies `--query`. A terminal that reports a bigger
+  alternate size, for example PCOMM set to 32x80, 43x80 or 27x132, gets
+  the SSH gateway laid out at that size with Erase/Write Alternate, and
+  ssh's window size matches. `--screen ROWSxCOLS` sets a fixed alternate
+  size (screen size X'7F'). If the terminal refuses that BIND, snahost
+  sends a 24x80 BIND instead. Addresses past 4095 use 14-bit addressing,
+  so 62x160 works. The default is still 24x80.
 
 ### Fixed
 

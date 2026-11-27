@@ -61,6 +61,10 @@ _CODES = bytes.fromhex(
 
 
 def enc_addr(a: int) -> bytes:
+    """12-bit coded address, or 14-bit binary past 4095 (large screens
+    such as 62x160; the terminal's Usable Area reply says it takes both)."""
+    if a >= 4096:
+        return bytes([(a >> 8) & 0x3F, a & 0xFF])
     return bytes([_CODES[(a >> 6) & 0x3F], _CODES[a & 0x3F]])
 
 
@@ -75,12 +79,14 @@ def enc_attr(attr: int) -> int:
 
 
 class Screen:
-    """Builds an Erase/Write data stream."""
+    """Builds an Erase/Write data stream (Erase/Write Alternate with
+    alt=True: the screen is the alternate size the BIND allowed)."""
 
     def __init__(self, rows: int = 24, cols: int = 80,
-                 wcc: int = WCC_RESET_KBD_MDT):
+                 wcc: int = WCC_RESET_KBD_MDT, alt: bool = False):
         self.rows, self.cols = rows, cols
-        self.out = bytearray([CMD_ERASE_WRITE, wcc])
+        self.out = bytearray([CMD_ERASE_WRITE_ALT if alt else CMD_ERASE_WRITE,
+                              wcc])
         self.cursor: Optional[int] = None
 
     def addr(self, row: int, col: int) -> int:
@@ -155,9 +161,16 @@ class ScreenBuffer:
     """A 3270 presentation space that outbound streams are applied to, in
     the order the terminal would: Erase/Write clears it, Write updates it.
     Tracks each position's character and Set Attribute colour/highlight
-    (for logs and tests; field attributes show as blanks)."""
+    (for logs and tests; field attributes show as blanks).  With `alt`
+    (rows, cols) it acts like a terminal with an alternate screen size:
+    Erase/Write Alternate switches to it, Erase/Write back to the default."""
 
-    def __init__(self, rows: int = 24, cols: int = 80):
+    def __init__(self, rows: int = 24, cols: int = 80,
+                 alt: Optional[Tuple[int, int]] = None):
+        self.default, self.alt = (rows, cols), alt
+        self._resize(rows, cols)
+
+    def _resize(self, rows: int, cols: int) -> None:
         self.rows, self.cols = rows, cols
         self.size = rows * cols
         self.clear()
@@ -173,7 +186,12 @@ class ScreenBuffer:
             return self
         i = 0
         if stream[0] in (CMD_ERASE_WRITE, CMD_ERASE_WRITE_ALT):
-            self.clear()
+            if stream[0] == CMD_ERASE_WRITE_ALT and self.alt:
+                self._resize(*self.alt)
+            elif stream[0] == CMD_ERASE_WRITE and self.alt:
+                self._resize(*self.default)
+            else:
+                self.clear()
             i = 2
         elif stream[0] == CMD_WRITE:
             i = 2
