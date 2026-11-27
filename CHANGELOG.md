@@ -7,6 +7,11 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
 ### Added
 
+- **IND$FILE with IBM PCOMM 4.0:** PCOMM refuses the FT:MSG Close that
+  OS/2 1.3 CM needs (sense 1003) and kept its transfer message up until
+  ENTER. snahost now sends no Close to a PU 2.0 such as PCOMM, and the
+  terminal comes back at once. `--xfer-msg-close auto|nocd|cd|skip`
+  overrides the choice, and a refused Close ends the transfer cleanly.
 - **`--query` capability probe.** The BIND asks for the extended data
   stream, a Read Partition Query follows SDT, and the decoded Query Reply
   (colours, highlighting, character sets, screen sizes, DFT file

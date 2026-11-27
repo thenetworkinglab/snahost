@@ -558,9 +558,16 @@ class DftTransfer(Transfer):
     """IND$FILE GET in DFT mode: each step is a Write Structured Field
     that the PC answers with an inbound structured field."""
 
-    def __init__(self, cmd: Command, dest: Optional[str], *a, **k):
+    MSG_CLOSE_MODES = ("nocd", "cd", "skip")
+
+    def __init__(self, cmd: Command, dest: Optional[str], *a,
+                 msg_close: str = "nocd", **k):
         super().__init__(cmd, dest, *a, **k)
         self.dest = dest
+        # How the FT:MSG channel ends.  nocd: Close keeping the direction,
+        # done at once (OS/2 1.3 CM never answers it); cd: Close passing
+        # the direction, done when the PC answers; skip: no Close.
+        self.msg_close = msg_close
         self.records: List[bytes] = []
         self.received: List[bytes] = []
         self.store: Optional[Fetch] = None
@@ -665,6 +672,12 @@ class DftTransfer(Transfer):
             # TRANS124 "message received from host"
             self._send_wsf(*dft_insert(self.message.encode("ascii",
                                                            "replace")))
+        elif self.state == "MSG" and self.msg_close == "skip":
+            self.state = "MSG_DONE"            # the PC's reply gave us the
+            self.finished = True               # direction: redraw at once
+        elif self.state == "MSG" and self.msg_close == "cd":
+            self.state = "MSG_CLOSE"           # done when the PC answers
+            self._send_wsf(dft_close())
         elif self.state == "MSG":
             # OS/2 1.3 CM never answers this last Close (x3270 does): its
             # transfer program has already ended.  Done once it is sent,
@@ -673,6 +686,8 @@ class DftTransfer(Transfer):
             # redraws at once, clearing the command CM left in the field.
             self.state = "MSG_CLOSE"
             self._send_wsf(dft_close(), cd=False)
+            self.finished = True
+        elif self.state == "MSG_CLOSE":
             self.finished = True
         elif self.state == "P_CLOSE":
             self.state = "MSG_OPEN"
@@ -715,6 +730,14 @@ class DftTransfer(Transfer):
         self.message = "TRANS00 snahost: %s" % why[:62]
         self.state = "P_CLOSE"
         self._send_wsf(dft_close())
+
+    def on_negative(self, sense: bytes) -> None:
+        """The PC refused something we sent (PCOMM refuses the FT:MSG Close
+        with 1003): nothing more will come for this transfer."""
+        if self.state == "MSG_CLOSE":
+            log.info("%s: IND$FILE (DFT): the PC refused the FT:MSG Close "
+                     "(%s); done", self.name, sense.hex())
+            self.finished = True
 
     def on_key(self, aid: str) -> None:
         if aid == "PF2" or (aid == "ENTER" and self.state not in self.PRE):

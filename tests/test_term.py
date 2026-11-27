@@ -672,10 +672,13 @@ class GatewayTests(unittest.TestCase):
     def _dft_pc(self, rig, upload=b"", record=1000, msg_close=True):
         """Answer the host's DFT fields as x3270's ft_dft.c does; returns
         (opened channels, inserted message texts).  msg_close=False: like
-        OS/2 1.3 CM, never answer the Close of FT:MSG."""
+        OS/2 1.3 CM, never answer the Close of FT:MSG; "refuse": like IBM
+        PCOMM 4.0, refuse it with -RSP 1003.  self.closes lists the
+        channel of each Close."""
         from snahost import indfile as f
         pc = rig.pc
         chans, msgs = [], []
+        self.closes = []
         state = {"rec": 0, "sent": 0}
 
         def reply(body):
@@ -727,8 +730,13 @@ class GatewayTests(unittest.TestCase):
                                + state["rec"].to_bytes(4, "big")
                                + bytes([0xC0, 0x80, 0x61])
                                + (len(part) + 5).to_bytes(2, "big") + part)
-                elif t == f.DFT_CLOSE and piu.rh.cdi:   # may answer
-                    if msg_close or chans[-1] != "FT:MSG ":
+                elif t == f.DFT_CLOSE:
+                    self.closes.append(chans[-1])
+                    if msg_close == "refuse" and chans[-1] == "FT:MSG ":
+                        pc.link.send_data(sna.negative_response(
+                            piu, 0x10030000).encode())
+                    elif piu.rh.cdi and (msg_close is True
+                                         or chans[-1] != "FT:MSG "):
                         out = bytes([0xD0, 0x41, 0x09])
                 i += n
             if out is not None:
@@ -774,7 +782,8 @@ class GatewayTests(unittest.TestCase):
         def runner(argv, input=None):
             stored.append(input)
             return 0, b"", b""
-        rig = self.connect(term=TermConfig(fetch=runner))
+        rig = self.connect(term=TermConfig(fetch=runner,
+                                           xfer_msg_close="nocd"))
         self._dft_pc(rig, b"first", msg_close=False)
         self._run_xfer(rig, "IND$FILE PUT 'A.BIN' BINARY")
         self.assertEqual(stored, [b"first"])
@@ -788,6 +797,49 @@ class GatewayTests(unittest.TestCase):
         self._dft_pc(rig, b"second", msg_close=False)
         self._run_xfer(rig, "IND$FILE PUT 'B.BIN' BINARY")
         self.assertEqual(stored, [b"first", b"second"])
+
+    def _two_puts(self, msg_close_mode, pc_close):
+        stored = []
+
+        def runner(argv, input=None):
+            stored.append(input)
+            return 0, b"", b""
+        rig = self.connect(term=TermConfig(fetch=runner,
+                                           xfer_msg_close=msg_close_mode))
+        for data, name in ((b"first", "A.BIN"), (b"second", "B.BIN")):
+            self._dft_pc(rig, data, msg_close=pc_close)
+            self._run_xfer(rig, "IND$FILE PUT '%s' BINARY" % name)
+        self.assertEqual(stored, [b"first", b"second"])
+        self.assertEqual(rig.pc.violations, [])
+        return rig
+
+    def test_msg_close_cd_waits_for_the_answer(self):
+        rig = self._two_puts("cd", True)                # x3270-like PC
+        self.assertEqual(self.closes, ["FT:DATA", "FT:MSG "])
+        self.assertIn("file transfer: 6 bytes received", rig.pc.screens[-1])
+        self.assertNotIn("IND$FILE", rig.pc.screens[-1])
+
+    def test_msg_close_cd_refused_like_pcomm(self):
+        self._two_puts("cd", "refuse")
+
+    def test_msg_close_skip(self):
+        rig = self._two_puts("skip", "refuse")
+        self.assertEqual(self.closes, ["FT:DATA"])      # no FT:MSG Close
+        self.assertIn("file transfer: 6 bytes received", rig.pc.screens[-1])
+        self.assertNotIn("IND$FILE", rig.pc.screens[-1])
+        self.assertFalse(rig.pc.host_may_send)
+
+    def test_msg_close_auto_follows_the_xid(self):
+        from test_loopback import SessionTests
+        rig = self._two_puts("auto", "refuse")         # rig's PC: XID0 type 2
+        self.assertEqual(rig.lu.msg_close_auto, "skip")
+        self.assertEqual(self.closes, ["FT:DATA"])
+        rig.lu.pu.peer_xid = SessionTests.CM_XID3          # OS/2 1.3 CM
+        self.assertEqual(rig.lu.msg_close_auto, "nocd")
+
+    def test_msg_close_nocd_refused_like_pcomm(self):
+        rig = self._two_puts("nocd", "refuse")
+        self.assertIn("file transfer: 6 bytes received", rig.pc.screens[-1])
 
     def test_ind_file_put_ascii_append_and_write_error(self):
         stored = []
@@ -1188,20 +1240,24 @@ class RealPtyTests(unittest.TestCase):
         rig.bring_up()
         rig.logon("LOGON APPLID(SSH)")
 
-        def run(seconds):
-            end = time.monotonic() + seconds
+        def run(seconds, until=None):
+            """Pump for `seconds`, or until `until()` (then a little more)
+            within a generous limit, so a busy machine doesn't fail it."""
+            end = time.monotonic() + (10.0 if until else seconds)
             while time.monotonic() < end:
+                if until is not None and until():
+                    until, end = None, time.monotonic() + seconds
                 fds = list(rig.host.watched)
                 r = select.select(fds, [], [], 0.02)[0] if fds else []
                 for fd in r:
                     rig.host.on_fd(fd)
                 rig.advance(0.1)
 
-        run(1.0)
+        run(0.3, lambda: "name?" in rig.pc.screens[-1])
         self.assertIn("22 80", rig.pc.screens[-1])
         self.assertIn("name?", rig.pc.screens[-1])
         rig.enter("3270")
-        run(1.5)
+        run(0.3, lambda: rig.app.state == "ENDED")
         rig.pc.press(0x6E)                     # PA2: show what came since
         rig.pump()
         run(0.5)

@@ -122,6 +122,13 @@ def main(argv=None) -> int:
     g.add_argument("--xfer-mode", choices=["dft", "cut"], default="dft",
                    help="IND$FILE: DFT (structured fields, default; what "
                    "OS/2 1.3 CM uses) or CUT (screens)")
+    g.add_argument("--xfer-msg-close", choices=["auto", "nocd", "cd", "skip"],
+                   default="auto",
+                   help="IND$FILE DFT: how the final message channel ends: "
+                   "nocd (Close keeping the direction, which OS/2 1.3 CM "
+                   "needs), cd (Close and wait for the PC's answer), skip "
+                   "(no Close, which IBM PCOMM needs); auto (default) picks "
+                   "skip for a PU 2.0 such as PCOMM, else nocd")
     g.add_argument("--xfer-no-query", action="store_true",
                    help="IND$FILE: skip the Read Partition Query real "
                    "hosts send before the first frame")
@@ -181,7 +188,8 @@ def main(argv=None) -> int:
                               xfer_erase=a.xfer_write == "erase",
                               xfer_pad=a.xfer_pad, xfer_eb=a.xfer_eb,
                               xfer_query=not a.xfer_no_query,
-                              xfer_mode=a.xfer_mode)
+                              xfer_mode=a.xfer_mode,
+                              xfer_msg_close=a.xfer_msg_close)
         if a.term_cmd:
             cfg.term.command = TermConfig.parse_command(a.term_cmd)
         cfg.term_applid = a.ssh_applid.upper()

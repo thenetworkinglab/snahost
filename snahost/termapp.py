@@ -298,6 +298,7 @@ class TermConfig:
     xfer_eb: bool = False                 # end the bracket after each frame
     xfer_query: bool = True               # Read Partition Query first
     xfer_mode: str = "dft"                # dft (OS/2 1.3 CM) | cut
+    xfer_msg_close: str = "auto"          # auto | nocd | cd | skip (indfile)
 
     @staticmethod
     def parse_command(s: str) -> List[str]:
@@ -538,15 +539,19 @@ class TermApp:
             self.status_dirty = True
             return None, False
         self.clear_input = True
-        kind = (indfile.DftTransfer if self.cfg.xfer_mode == "dft"
-                else indfile.Transfer)
+        dft = self.cfg.xfer_mode == "dft"
+        kind = indfile.DftTransfer if dft else indfile.Transfer
+        mode = self.cfg.xfer_msg_close
+        if mode == "auto":
+            mode = getattr(self.port, "msg_close_auto", "nocd")
+        extra = {"msg_close": mode} if dft else {}
         self.xfer = kind(
             cmd, self.dest,
             lambda st, cd=True: self.port.send_3270(
                 st, cd=cd, eb=self.cfg.xfer_eb and cd),
             self.port.name, runner=self.cfg.fetch, clock=self.port.clock,
             start_delay=self.cfg.xfer_delay, erase=self.cfg.xfer_erase,
-            pad=self.cfg.xfer_pad, query=self.cfg.xfer_query)
+            pad=self.cfg.xfer_pad, query=self.cfg.xfer_query, **extra)
         return None, False
 
     def _xfer_done(self) -> None:

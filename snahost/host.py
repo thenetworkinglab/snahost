@@ -424,6 +424,20 @@ class LuSession:
                 "LLC2": "%d frames in, %d out" % (self.pu.link.frames_in,
                                                     self.pu.link.frames_out)}
 
+    @property
+    def msg_close_auto(self) -> str:
+        """How IND$FILE ends its FT:MSG channel for this terminal: IBM
+        PCOMM (a PU 2.0, XID format 0 node type 2) refuses the Close, so
+        none; OS/2 1.3 CM (T2.1, XID3) needs it, keeping the direction."""
+        return "skip" if self.pu.peer_xid[:1] == b"\x02" else "nocd"
+
+    def on_negative(self, sense: bytes) -> None:
+        """A -RSP to LU-LU data we sent (other than 081B)."""
+        xfer = getattr(self.app, "xfer", None)
+        if xfer is not None and hasattr(xfer, "on_negative"):
+            xfer.on_negative(sense)
+            self._xfer_check()
+
     def on_out_of_turn(self) -> None:
         """The terminal refused data sent while it held the direction
         (sense 081B, receiver in transmit mode)."""
@@ -643,10 +657,12 @@ class PuSession:
             if piu.rh.negative:
                 log.warning("%s: -RSP to %s: %s", self.name,
                             sna.ru_name(piu.rh, piu.ru), sna.sense_str(piu.sense))
-                if piu.sense[:2] == b"\x08\x1b":       # wrote out of turn
-                    for lu in self.lus.values():
-                        if lu.matches_lulu(th):
+                for lu in self.lus.values():
+                    if lu.matches_lulu(th):
+                        if piu.sense[:2] == b"\x08\x1b":   # wrote out of turn
                             lu.on_out_of_turn()
+                        else:
+                            lu.on_negative(piu.sense)
             if cb:
                 cb(piu)
             return

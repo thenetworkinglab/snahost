@@ -324,6 +324,14 @@ takes well under a second.
   `--xfer-pad 100` (null-pad frames as the VM/370 host does),
   `--xfer-eb` (end the SNA bracket after each frame) and
   `--xfer-no-query`.
+- How the final FT:MSG channel ends depends on the terminal. OS/2 1.3
+  CM never answers its Close, so snahost sends it keeping the direction
+  and redraws at once (`nocd`). IBM PCOMM 4.0 refuses that Close with
+  sense 1003 and keeps its transfer message up until ENTER, and with the
+  standard Close (`cd`) it keeps the direction, leaving the IND$FILE
+  command in the input line; it works with no Close at all (`skip`).
+  `--xfer-msg-close auto`, the default, picks `skip` for a PU 2.0 (XID
+  format 0, node type 2, as PCOMM sends) and `nocd` otherwise.
 - If CM stops answering for 10 seconds (it answers each screen within a
   fraction of a second, and gives up itself with TRANS010), the next key
   on the 3270 abandons the transfer and brings the terminal back.
