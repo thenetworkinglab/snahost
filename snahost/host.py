@@ -56,6 +56,9 @@ class Config:
     # 3270-to-terminal converter (e.g. ssh) offered as a second application
     term: Optional[TermConfig] = None
     term_applid: str = "SSH"
+    # the NEWS application (a newsfeed.NewsService), offered when set
+    news: Optional[object] = None
+    news_applid: str = "NEWS"
     show_screens: bool = False
 
 
@@ -220,6 +223,9 @@ class LuSession:
         if cfg.term is not None:
             lines.append("  or    LOGON APPLID(%s) DATA(user@host)" %
                          cfg.term_applid)
+        if cfg.news is not None:
+            lines.append("  or    LOGON APPLID(%s)   for news, weather "
+                         "and markets" % cfg.news_applid)
         if msg:
             lines += ["", "  " + msg]
         lines.append("")
@@ -258,6 +264,8 @@ class LuSession:
         apps = [cfg.applid.upper(), "SNAHOST"]
         if cfg.term is not None:
             apps.append(cfg.term_applid.upper())
+        if cfg.news is not None:
+            apps.append(cfg.news_applid.upper())
         return list(dict.fromkeys(apps))
 
     def _uss_command(self, text: str) -> None:
@@ -342,6 +350,9 @@ class LuSession:
         cfg = self.pu.host.cfg
         if cfg.term is not None and self.applid == cfg.term_applid.upper():
             return TermApp(self.applid, self, cfg.term, dest=self.logon_data)
+        if cfg.news is not None and self.applid == cfg.news_applid.upper():
+            from .newsapp import NewsApp
+            return NewsApp(self.applid, self, cfg.news)
         return DemoApp(self.applid, self.session_info)
 
     def _start_app(self) -> None:

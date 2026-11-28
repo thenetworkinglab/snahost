@@ -151,6 +151,12 @@ def main(argv=None) -> int:
     g.add_argument("--term-hold", type=float, default=0.0, metavar="SECONDS",
                    help="give the keyboard back after this long even while "
                    "output is still flowing (default 0 = never)")
+    p.add_argument("--news", action="store_true",
+                   help="offer the NEWS application: weather, markets and "
+                   "headlines, LOGON APPLID(NEWS); settings in "
+                   "~/.config/snahost/news.json")
+    p.add_argument("--news-config", metavar="FILE",
+                   help="read the NEWS settings from FILE instead")
     p.add_argument("--console", nargs="?", type=int, const=3270,
                    metavar="PORT",
                    help="serve the operator console, a live web page of "
@@ -217,6 +223,11 @@ def main(argv=None) -> int:
         if a.term_cmd:
             cfg.term.command = TermConfig.parse_command(a.term_cmd)
         cfg.term_applid = a.ssh_applid.upper()
+    news = None
+    if a.news or a.news_config:
+        from .newsfeed import NewsService, load_config
+        news = NewsService(load_config(a.news_config))
+        cfg.news = news
     host = Host(macs, tr.send, time.monotonic, cfg,
                 observed=a.console is not None)
     con = None
@@ -252,6 +263,10 @@ def main(argv=None) -> int:
     if cfg.term is not None:
         log.info("terminal gateway: APPLID %s runs %s", cfg.term_applid,
                  " ".join(cfg.term.argv(cfg.term.dest or "{dest}")))
+    if news is not None:
+        news.start()
+        log.info("NEWS application: weather for %s, %d tickers, %d feeds",
+                 news.place, len(news.cfg["tickers"]), len(news.cfg["feeds"]))
     log.info("Remote SAP %02X.  Ctrl-C to stop.", cfg.sap)
 
     def _stop(signum, frame):
@@ -286,6 +301,8 @@ def main(argv=None) -> int:
         host.disconnect_all()
     finally:
         host.close_apps()                # never leave a program running
+        if news is not None:
+            news.stop()
         if con is not None:
             con.poll(force=True)
             con.stop()

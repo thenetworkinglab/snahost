@@ -93,6 +93,14 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   sends a 24x80 BIND instead. Addresses past 4095 use 14-bit addressing,
   so 62x160 works. The default is still 24x80.
 
+- **NEWS application (`--news`):** `LOGON APPLID(NEWS)` shows a live
+  world news screen: weather (Open-Meteo), delayed market quotes with a
+  trend (Yahoo Finance chart data) and headlines from RSS or Atom feeds,
+  all keyless, fetched in the background with curl as the sudo user. It
+  starts live (the clock and data update while snahost holds the
+  direction); Attn hands over the keyboard for paging, reading a story
+  (its number and ENTER), refreshing (PF5) and going live again (PF13).
+  Settings in `~/.config/snahost/news.json`.
 - **Operator console (`--console`):** a live web page at
   `http://127.0.0.1:3270/` that makes the Mac look like the mainframe,
   styled after the System/360 and 370 (painted panels, incandescent

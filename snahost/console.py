@@ -283,7 +283,8 @@ class Console:
                 "frames_in": pu.link.frames_in,
                 "frames_out": pu.link.frames_out, "lus": lus})
         cfg = h.cfg
-        apps = [cfg.applid.upper()] + ([cfg.term_applid] if cfg.term else [])
+        apps = ([cfg.applid.upper()] + ([cfg.term_applid] if cfg.term else [])
+                + ([cfg.news_applid] if getattr(cfg, "news", None) else []))
         return {"t": "state", "version": __version__,
                 "now": round(self.wall(), 2),
                 "uptime": round(self.wall() - self.started),

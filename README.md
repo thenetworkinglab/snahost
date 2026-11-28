@@ -167,6 +167,65 @@ Other options:
 - `--version` prints the version.
 - Ctrl-C shuts down cleanly: UNBIND, DACTLU, DACTPU, then DISC.
 
+## NEWS: weather, markets and headlines
+
+`--news` offers a third application at the USS logon,
+`LOGON APPLID(NEWS)`: a live world news screen in the style of `btop`,
+written as a real 3270 application with colour, the APL box-drawing
+characters, and the whole screen on a bigger terminal (43x80 on PCOMM).
+
+```bash
+sudo python3 -m snahost -i en6 --cm-address 4000ECA20080 --uss --news
+```
+
+- **Weather:** now, wind, and the next few days, from
+  [Open-Meteo](https://open-meteo.com/).
+- **Markets:** price, change and a one-week trend for each ticker,
+  delayed, from Yahoo Finance's chart data. That source is unofficial and
+  could change; the panel then shows STALE.
+- **Headlines:** from any RSS or Atom feeds, newest first. Each feed
+  gives at most its 15 newest (`"per_feed"`), so a busy feed doesn't
+  crowd out the rest.
+
+None of the sources needs an API key. A background thread fetches each one
+on its own schedule (weather every 15 minutes, markets every 5, news every
+10) with `curl`, run as the user who ran sudo, never as root. The SNA
+side never waits for the internet. A source that fails keeps showing its
+last data, marked STALE.
+
+The screen starts **LIVE**: snahost keeps the half-duplex direction, so the
+keyboard stays locked, the clock ticks every second and new data appears
+by itself. **Attn** (Esc on OS/2 CM) hands the keyboard over. Then:
+
+| Key | Does |
+|---|---|
+| a number, then ENTER | shows that story: title, summary and link |
+| PF7 / PF8 | previous / next page of headlines (or story) |
+| PF5 | fetches everything again now |
+| PF13 | back to LIVE |
+| PF3 | back from a story; from the headlines, logs off |
+
+Settings live in `~/.config/snahost/news.json` in your home directory
+(`--news-config FILE` reads another file). Anything left out keeps its
+default; the defaults are BBC World, NPR and Hacker News, IBM, Apple,
+Microsoft and three US indices, and the weather for Poughkeepsie, NY,
+home of the IBM mainframe:
+
+```json
+{
+  "location": {"name": "Toronto", "lat": 43.65, "lon": -79.38},
+  "tickers": ["IBM", "AAPL", "^GSPC", "^GSPTSE"],
+  "names": {"^GSPTSE": "TSX"},
+  "feeds": [["BBC", "https://feeds.bbci.co.uk/news/world/rss.xml"],
+            ["NPR", "https://feeds.npr.org/1001/rss.xml"]],
+  "refresh": {"weather": 900, "markets": 300, "news": 600}
+}
+```
+
+Feed text is made plain for the 3270: tags and entities removed, curly
+quotes and dashes straightened, and characters code page 037 lacks
+reduced to their base letter or dropped.
+
 ## Operator console
 
 `--console` turns the Mac into something that looks like the mainframe
@@ -567,9 +626,12 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `snahost/host.py` | the host: XID negotiation, PU and LU session state machines |
 | `snahost/app.py` | the demo application (HELP, TIME, WHO, ECHO, CLEAR, LOGOFF) |
 | `snahost/console.py`, `console.html` | the operator console: web server, event stream and the page |
+| `snahost/newsfeed.py` | NEWS data: weather, quotes and feeds, fetched in the background |
+| `snahost/newsapp.py` | the NEWS 3270 application |
 | `tests/test_loopback.py` | a simulated PS/2 that exercises the whole stack |
 | `tests/test_term.py` | the emulator, the colour mapping, and gateway sessions |
 | `tests/test_console.py` | the console: masking, the screen mirror, published state, the server |
+| `tests/test_news.py` | NEWS: feed parsing, the service with fake fetches, the screens |
 
 ## License
 
