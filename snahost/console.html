@@ -40,8 +40,8 @@ html, body { margin: 0; height: 100%; background: var(--room); overflow: hidden;
 body { font-family: var(--label); color: var(--ink); }
 
 #stage {
-  position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px;
-  transform-origin: 50% 50%; transform: translate(-50%, -50%);
+  position: absolute; left: 0; top: 0; width: 1920px; height: 1080px;
+  transform-origin: 0 0;
   background: var(--room);
 }
 
@@ -89,9 +89,9 @@ header.panel { left: 8px; right: 8px; top: 8px; height: 116px; display: flex; al
   text-align: center; color: #f1ede0;
   background: #26251f;                               /* flat: no shading */
 }
-.drums b i { display: block; font-style: normal; }
+.drums b i { display: block; position: relative; top: 0; font-style: normal; }
 .drums b.roll i { animation: roll .12s ease-out; }
-@keyframes roll { from { transform: translateY(-100%); } to { transform: translateY(0); } }
+@keyframes roll { from { top: -100%; } to { top: 0; } }
 .drums b.lsd { color: #141412; background: #f0eee6; }
 .drums.red b { color: #fff; background: #9c1d14; }
 .drums.small b { width: 17px; height: 26px; font-size: 19px; line-height: 26px; }
@@ -374,9 +374,13 @@ const $ = (id) => document.getElementById(id);
 const stage = $("stage");
 const SVG = "http://www.w3.org/2000/svg";
 
+// Scale the stage to the window and centre it on whole pixels: a stage at a
+// half-pixel position makes text shift whenever anything on it repaints.
 function fit() {
   const s = Math.min(innerWidth / 1920, innerHeight / 1080);
-  stage.style.transform = `translate(-50%, -50%) scale(${s})`;
+  stage.style.left = Math.round((innerWidth - 1920 * s) / 2) + "px";
+  stage.style.top = Math.round((innerHeight - 1080 * s) / 2) + "px";
+  stage.style.transform = `scale(${s})`;
 }
 addEventListener("resize", fit); fit();
 
