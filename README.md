@@ -197,8 +197,11 @@ c3270 127.0.0.1:2323
 - **The operator console** shows TN3270 connections next to the SNA ones,
   screen mirror included.
 
-`--tn3270 PORT` picks another port (the default is 2323).
-`--tn3270-bind 0.0.0.0` lets other machines in. There is no password: anyone
+`--tn3270 PORT` picks another port (the default is 2323; clients such as
+PCOMM's Telnet3270, which can't be given a port, need `--tn3270 23`, which
+needs root). `--tn3270-bind` lets other machines in: give the Mac's
+address on that network, or an interface name such as `en6` for its
+current address (`0.0.0.0` opens every network). There is no password: anyone
 who can reach the port can use the applications, including the SSH
 gateway with your ssh keys and agent. snahost warns about this at startup.
 Keep it on 127.0.0.1 unless you trust the network.

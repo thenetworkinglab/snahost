@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 import select
 import signal
 import sys
@@ -24,6 +25,20 @@ def _screen_arg(s: str) -> str:
     except ValueError as e:
         raise argparse.ArgumentTypeError(
             str(e) if "x" in s.lower() else "use auto or ROWSxCOLS, e.g. 43x80")
+
+
+def resolve_bind(addr: str, run=None) -> str:
+    """--tn3270-bind takes an address or an interface name such as en6,
+    which becomes that interface's IPv4 address (macOS: ipconfig)."""
+    if not re.fullmatch(r"[a-z]+[0-9]+", addr):
+        return addr
+    import subprocess
+    run = run or (lambda argv: subprocess.run(
+        argv, capture_output=True, text=True, timeout=5).stdout)
+    got = run(["ipconfig", "getifaddr", addr]).strip()
+    if not got:
+        raise OSError("interface %s has no IPv4 address" % addr)
+    return got
 
 
 def address_hint(cm_address, mac, own_mac: bytes):
@@ -164,8 +179,9 @@ def main(argv=None) -> int:
                    "(x3270, c3270, wc3270 ...) on PORT (default 2323); "
                    "needs no root and no -i")
     p.add_argument("--tn3270-bind", default="127.0.0.1", metavar="ADDR",
-                   help="address for --tn3270 (default 127.0.0.1, this Mac "
-                   "only; 0.0.0.0 lets the network in)")
+                   help="address for --tn3270, or an interface name such as "
+                   "en6 for its address (default 127.0.0.1, this Mac only; "
+                   "0.0.0.0 lets every network in)")
     p.add_argument("--console", nargs="?", type=int, const=3270,
                    metavar="PORT",
                    help="serve the operator console, a live web page of "
@@ -249,7 +265,7 @@ def main(argv=None) -> int:
     if a.tn3270 is not None:
         from .tn3270 import TnServer
         try:
-            tn = TnServer(host, a.tn3270_bind, a.tn3270)
+            tn = TnServer(host, resolve_bind(a.tn3270_bind), a.tn3270)
         except OSError as e:
             print("snahost: TN3270 on %s port %d: %s" % (
                 a.tn3270_bind, a.tn3270, e), file=sys.stderr)

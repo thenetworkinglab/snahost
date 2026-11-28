@@ -1204,6 +1204,15 @@ class ScreenSizeTests(unittest.TestCase):
                 _screen_arg(bad)
 
 
+    def test_tn3270_bind_by_interface_name(self):
+        from snahost.__main__ import resolve_bind
+        self.assertEqual(resolve_bind("10.100.1.5"), "10.100.1.5")
+        self.assertEqual(resolve_bind("0.0.0.0"), "0.0.0.0")
+        self.assertEqual(resolve_bind("en6", run=lambda argv: "10.0.0.9\n"),
+                         "10.0.0.9")
+        with self.assertRaises(OSError):
+            resolve_bind("en9", run=lambda argv: "")
+
     def test_address_hint(self):
         from snahost.__main__ import address_hint
         own = bytes.fromhex("020000001234")
