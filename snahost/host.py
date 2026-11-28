@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -110,6 +111,21 @@ class LuSession:
                 tries.insert(0, found)
         self.lulu_tries = list(dict.fromkeys(tries))
         self.lulu_try = 0
+        # what the terminal shows, kept only for the operator console
+        self.mirror: Optional[ds3270.ScreenBuffer] = (
+            ds3270.ScreenBuffer() if pu.host.observed else None)
+        self.mirror_version = 0
+        self.aid_count = 0          # AID keys pressed: each locks a 3270
+
+    def _mirror(self, stream: bytes, plain: bool = False) -> None:
+        m = self.mirror
+        if m is None:
+            return
+        if plain:
+            m.show_default()
+        m.alt = self.screen_size if self.alt_screen else None
+        m.apply(stream)
+        self.mirror_version += 1
 
     @property
     def name(self) -> str:
@@ -208,7 +224,9 @@ class LuSession:
             lines += ["", "  " + msg]
         lines.append("")
         text = "".join(line[:80].ljust(80) for line in lines)
-        self.pu.send_chain(self.locaddr, 0x00, text.encode(ds3270.EBCDIC))
+        data = text.encode(ds3270.EBCDIC)
+        self._mirror(data, plain=True)
+        self.pu.send_chain(self.locaddr, 0x00, data)
 
     def on_sscp_request(self, req: PIU) -> None:
         name = sna.ru_name(req.rh, req.ru)
@@ -228,6 +246,7 @@ class LuSession:
             if self.state == "ACTIVE":
                 self.bind()
         elif name == "data":
+            self.aid_count += 1
             inb = ds3270.parse_inbound(req.ru)
             text = inb.text() if inb.aid in ds3270.AID_NAMES else \
                 req.ru.decode(ds3270.EBCDIC, "replace").strip()
@@ -451,6 +470,7 @@ class LuSession:
         if self.pu.host.cfg.show_screens:
             log.info("%s screen out:\n%s", self.name,
                      ds3270.render(stream, *self.screen_size))
+        self._mirror(stream)
         daf, oaf, odai = self.lulu
         self.pu.send_chain(daf, oaf, stream, bb=self.need_bb,
                            cd=cd and not eb, eb=eb, odai=odai)
@@ -505,6 +525,12 @@ class LuSession:
             self._on_query_reply(bytes(self.chain))
             return
         inb = ds3270.parse_inbound(bytes(self.chain))
+        self.aid_count += 1
+        if self.mirror is not None and not self.input_hidden:
+            for addr, text in inb.fields:
+                if addr >= 0:
+                    self.mirror.overlay(addr, text)
+            self.mirror_version += 1
         if self.input_hidden:
             log.info("%s: %s cursor=%s <%d characters hidden>", self.name,
                      inb.aid_name, inb.cursor, len(inb.text()))
@@ -599,7 +625,9 @@ class PuSession:
         self.snf.pop((daf, oaf, True), None)
 
     def send(self, piu: PIU) -> None:
-        trace.info("%s >> %s", self.name, piu.describe())
+        desc = piu.describe()
+        trace.info("%s >> %s", self.name, desc)
+        self.host.note_piu(self, ">>", desc)
         self.link.send_data(piu.encode())
 
     def send_request(self, daf: int, oaf: int, rh: RH, ru: bytes,
@@ -649,8 +677,9 @@ class PuSession:
         if piu is None:
             return
         th = piu.th
-        trace.info("%s << %s", self.name,
-                   piu.describe(redact=self._secret(piu)))
+        desc = piu.describe(redact=self._secret(piu))
+        trace.info("%s << %s", self.name, desc)
+        self.host.note_piu(self, "<<", desc)
         if piu.rh.response:
             key = (th.oaf, th.daf, th.snf, th.efi)
             cb = self.pending.pop(key, None)
@@ -709,9 +738,17 @@ class Host:
     is served from whichever of them it first sent to."""
 
     def __init__(self, macs, send_raw: Callable[[bytes], None],
-                 clock: Callable[[], float], cfg: Optional[Config] = None):
+                 clock: Callable[[], float], cfg: Optional[Config] = None,
+                 observed: bool = False):
         self.macs: List[bytes] = [macs] if isinstance(macs, bytes) else list(macs)
-        self.send_raw, self.clock = send_raw, clock
+        self._send_raw, self.clock = send_raw, clock
+        # Traffic counts and, with `observed` (the operator console), the
+        # recent PIUs and a mirror of each terminal's screen.
+        self.observed = observed
+        self.frames_in = self.frames_out = 0
+        self.bytes_in = self.bytes_out = 0
+        self.pius_in = self.pius_out = 0
+        self.piu_log: Optional[deque] = deque(maxlen=400) if observed else None
         self.cfg = cfg or Config()
         self.pus: Dict[Tuple[bytes, int], PuSession] = {}
         self.last_xid: Dict[Tuple[bytes, int], bytes] = {}
@@ -719,6 +756,19 @@ class Host:
         self.seen_encap = set()
         self.plu_found: Optional[Tuple[int, bool]] = None
         self.watched: Dict[int, Callable[[], None]] = {}
+
+    def send_raw(self, raw: bytes) -> None:
+        self.frames_out += 1
+        self.bytes_out += len(raw)
+        self._send_raw(raw)
+
+    def note_piu(self, pu: "PuSession", way: str, desc: str) -> None:
+        if way == ">>":
+            self.pius_out += 1
+        else:
+            self.pius_in += 1
+        if self.piu_log is not None:
+            self.piu_log.append((self.clock(), pu.name, way, desc))
 
     def watch(self, fd: int, cb: Callable[[], None]) -> None:
         """Ask the main loop to call cb when fd is readable."""
@@ -762,6 +812,8 @@ class Host:
             return
         if f.dsap not in (0x00, self.cfg.sap):
             return
+        self.frames_in += 1
+        self.bytes_in += len(raw)
         if f.dst in self.macs and len(self.macs) > 1:
             n = self.seen_at.get(f.dst, 0)
             self.seen_at[f.dst] = n + 1

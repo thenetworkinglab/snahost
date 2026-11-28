@@ -93,8 +93,39 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   sends a 24x80 BIND instead. Addresses past 4095 use 14-bit addressing,
   so 62x160 works. The default is still 24x80.
 
+- **Operator console (`--console`):** a live web page at
+  `http://127.0.0.1:3270/` that makes the Mac look like the mainframe,
+  styled after the System/360 and 370 (painted panels, incandescent
+  lamps, drum counters, punched cards, a tape unit, printer paper and a
+  "System MAC" nameplate).
+  - A front panel whose lamps are driven by real frames and PIUs.
+  - A mirror of each terminal's 3270 screen in 3279 colours, at any
+    screen size, with non-display fields left blank.
+  - The sessions, IND$FILE progress, the log with `SNH123I`-style
+    message numbers, and the PIU trace.
+  - A throughput meter (bits per second, logarithmic up to Token Ring's
+    16 Mbit/s), a MIPS
+    (messages in per second) readout, a KEYBOARD LOCKED count,
+    and IPL and EMERGENCY PULL buttons that change nothing.
+  - It is read-only, listens on 127.0.0.1, refuses other Host names, and
+    masks MAC addresses, user@host, IPv4 addresses and home directories
+    unless `--console-reveal` is given.
+- The console's screen mirror uses the 3270 font (v3.0.1, BSD
+  3-Clause, bundled in `snahost/fonts/` with its licence), in IBM green
+  and pale blue.
+- `ds3270.ScreenBuffer` now records field attributes and gives each cell's
+  colour and highlighting (`cells()`); IND$FILE transfers report their
+  progress (`progress()`).
+
+- **A warning at startup when no `--cm-address` or `--mac` is given.**
+  snahost then answers only on the interface's own address and doesn't
+  listen promiscuously, so a PC calling another address is never seen.
+
 ### Fixed
 
+- **The gateway could show "Session ended (exit ?)"** when the pty
+  reached end of file a moment before the program had exited. It now
+  waits up to half a second for the exit status.
 - **A PU 2.0 waited 11 seconds for SABME.** IBM Personal Communications
   re-sends its XID every 54 ms until the host sends SABME, and each XID
   pushed snahost's one-second timer back. snahost now sends SABME as soon

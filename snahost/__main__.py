@@ -26,6 +26,22 @@ def _screen_arg(s: str) -> str:
             str(e) if "x" in s.lower() else "use auto or ROWSxCOLS, e.g. 43x80")
 
 
+def address_hint(cm_address, mac, own_mac: bytes):
+    """Lines to warn with when neither --cm-address nor --mac was given.
+    Then snahost answers only on the interface's own MAC and the interface
+    isn't promiscuous: a PC set up with any other destination address
+    (Communications Manager's or PCOMM's usual made-up one) is never even
+    seen, and snahost looks dead.  None when an address was given."""
+    if cm_address or mac:
+        return None
+    own = llc.mac_str(own_mac).replace(":", "").upper()
+    return ["no --cm-address or --mac: answering only on this interface's "
+            "own address, %s" % own,
+            "a PC set up with another destination address won't be heard; "
+            "give the one typed into Communications Manager or PCOMM, e.g. "
+            "--cm-address 4000ECA20080"]
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(
         prog="snahost",
@@ -135,6 +151,14 @@ def main(argv=None) -> int:
     g.add_argument("--term-hold", type=float, default=0.0, metavar="SECONDS",
                    help="give the keyboard back after this long even while "
                    "output is still flowing (default 0 = never)")
+    p.add_argument("--console", nargs="?", type=int, const=3270,
+                   metavar="PORT",
+                   help="serve the operator console, a live web page of "
+                   "lamps, sessions, the terminal's screen, transfers and "
+                   "the trace, at http://127.0.0.1:PORT/ (default 3270)")
+    p.add_argument("--console-reveal", action="store_true",
+                   help="show full MAC addresses, user@host and IP "
+                   "addresses on the console (masked by default)")
     p.add_argument("--sniff", action="store_true",
                    help="log every 802.2 frame on the wire (promiscuous)")
     p.add_argument("--screens", action="store_true",
@@ -193,7 +217,20 @@ def main(argv=None) -> int:
         if a.term_cmd:
             cfg.term.command = TermConfig.parse_command(a.term_cmd)
         cfg.term_applid = a.ssh_applid.upper()
-    host = Host(macs, tr.send, time.monotonic, cfg)
+    host = Host(macs, tr.send, time.monotonic, cfg,
+                observed=a.console is not None)
+    con = None
+    if a.console is not None:
+        from .console import Console
+        con = Console(host, port=a.console, reveal=a.console_reveal)
+        try:
+            con.start()
+        except OSError as e:
+            print("snahost: operator console on port %d: %s" % (a.console, e),
+                  file=sys.stderr)
+            con.stop()
+            tr.close()
+            return 1
 
     log.info("snahost %s on %s  SAP %02X  LUs %s  APPLID %s", __version__,
              a.interface,
@@ -210,6 +247,8 @@ def main(argv=None) -> int:
             log.info("host MAC %s  (byte-bit-reversed: %s)",
                      llc.mac_str(m).replace(":", "").upper(),
                      llc.mac_str(llc.bitswap_mac(m)).replace(":", "").upper())
+    for line in address_hint(a.cm_address, a.mac, tr.mac) or []:
+        log.warning(line)
     if cfg.term is not None:
         log.info("terminal gateway: APPLID %s runs %s", cfg.term_applid,
                  " ".join(cfg.term.argv(cfg.term.dest or "{dest}")))
@@ -232,6 +271,8 @@ def main(argv=None) -> int:
                         _sniff(raw)
                     host.on_frame(raw)
             host.tick()
+            if con is not None:
+                con.poll()
     except KeyboardInterrupt:
         log.info("shutting down: UNBIND / DACTLU / DACTPU / DISC")
         host.shutdown()
@@ -245,6 +286,9 @@ def main(argv=None) -> int:
         host.disconnect_all()
     finally:
         host.close_apps()                # never leave a program running
+        if con is not None:
+            con.poll(force=True)
+            con.stop()
         tr.close()
     return 0
 

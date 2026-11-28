@@ -32,7 +32,7 @@ import re
 import subprocess
 import threading
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from . import ds3270
 from .ds3270 import SBA, SF, enc_addr, enc_attr
@@ -367,6 +367,24 @@ class Transfer:
     @property
     def wants_query_reply(self) -> bool:
         return self.state == "QUERY"
+
+    def progress(self) -> Dict[str, object]:
+        """For the operator console.  GET is host to PC (CM's RECEIVE), PUT
+        PC to host (SEND).  done/total are bytes on the wire; total is None
+        while it isn't known (a SEND until the PC's end of file)."""
+        chunks = getattr(self, "records", None) or self.frames
+        if self.cmd.direction == "PUT":
+            done, total = self.size, None
+            if self.state not in ("P_OPEN", "P_GET") + self.PRE:
+                total = self.size
+        else:
+            total = sum(len(c) for c in chunks) if chunks else None
+            done = sum(len(c) for c in chunks[:self.next])
+        return {"direction": self.cmd.direction, "name": self.cmd.name,
+                "mode": "binary" if self.cmd.binary else "ascii",
+                "state": self.state, "done": done, "total": total,
+                "seconds": round(self.clock() - self.started, 1),
+                "finished": self.finished, "result": self.result}
 
     def _write(self, frame: bytes) -> None:
         self.last = frame_stream(frame, self.erase, self.pad)

@@ -131,6 +131,10 @@ exactly as typed into Communications Manager:
 sudo python3 -m snahost -i en5 --cm-address 4000ECA20080 --uss -v --log snahost.log
 ```
 
+Without `--cm-address` or `--mac`, snahost answers only on the
+interface's own address and warns at startup that a PC set up with any
+other destination address won't be heard.
+
 `--cm-address` answers on every way CM might convert the address it was
 given (as entered, bits reversed per byte, bits reversed per half-byte)
 and logs `*** ... is talking to ... ***` for the one it actually uses.
@@ -155,10 +159,88 @@ Other options:
   columns on 27x132. It implies `--query`. A 24x80 terminal such as OS/2
   1.3 CM stays at 24x80. `--screen 43x80` (any ROWSxCOLS) sets the
   alternate size without asking. The default is `24x80`.
+- `--console` serves the operator console, a live web page, at
+  `http://127.0.0.1:3270/` (see below). `--console 8080` picks another
+  port.
 - `--sniff` logs every 802.2 frame on the wire.
 - `--screens` prints each screen as text.
 - `--version` prints the version.
 - Ctrl-C shuts down cleanly: UNBIND, DACTLU, DACTPU, then DISC.
+
+## Operator console
+
+`--console` turns the Mac into something that looks like the mainframe
+the PS/2 thinks it is talking to. Open `http://127.0.0.1:3270/` in a
+browser while snahost runs. For a window with no browser toolbar, use
+Chrome's app mode:
+
+```bash
+open -na "Google Chrome" --args --app=http://127.0.0.1:3270/
+```
+
+The page is styled after the System/360 and System/370: light gray
+painted panels with Helvetica legends, and a "System MAC" nameplate with
+the MAC in outline, as the 360's was. The outline is Rockwell, the macOS
+font closest to City, which the IBM logo was drawn from. It is laid out for 1920x1080 and scales to fit the window. It
+shows:
+
+- **A front panel.** Its lamps are driven by real traffic:
+  - SYSTEM is lit while a PU is attached.
+  - WAIT is lit while no PIU has moved for a moment.
+  - The four 16-lamp registers count frames and PIUs in and out, in
+    binary. Bit 0 is on the left, as IBM numbers bits. As on the 360,
+    the bulbs sit in the panel under dark roller strips that name each
+    row and number its bits.
+  - A row of lamps follows each LU through ACTLU, BIND, SDT and data
+    traffic.
+  - Mechanical counters show bytes in and out and the number of sessions.
+  - The LOAD UNIT switches, drawn after the 360's (clear dials turning
+    over a black index wedge), are set to the LU's address.
+- **A throughput meter,** an analog panel meter showing the traffic in
+  and out in bits per second, on a logarithmic scale from 100 bit/s to
+  16 Mbit/s (Token Ring's top speed). The red zone is beyond 10 Mbit/s
+  Ethernet. The needle is a damped spring, so it swings and settles like
+  a real movement.
+- **The terminal's screen, as a mirror.** It shows each 3270 screen
+  snahost sends, in the colours a 3279 would use, including 43x80 and
+  other alternate sizes. Text typed into the terminal shows up after
+  ENTER. Non-display fields, such as passwords, stay blank. With more
+  than one terminal, tabs switch between them; AUTO follows the one that
+  changed last.
+- **The status line** under the screen (the 3270's operator information
+  area). It shows the keyboard-lock indicator (X SYSTEM
+  while the host has the direction), WATCH for PF13, and FILE XFER
+  during a transfer.
+- **The sessions,** each typed on a punched card. Each one lists the
+  node type from its XID, the application, the screen size and what the
+  Query Reply said.
+- **IND$FILE transfers,** shown as a tape unit whose reels wind across
+  as the file goes, with direction, file, bytes, rate and result.
+- **The log and the PIU trace,** printed on green-bar and blue-bar
+  tractor-feed paper, with warnings in red ribbon. Log lines get
+  era-style message numbers (`SNH123I`), which are the same for the same
+  message on every run.
+- **Drum counters:** time of day, a usage meter (snahost's uptime), MIPS
+  ("messages in per second", PIUs from the PS/2) and a KEYBOARD LOCKED
+  count, one for every AID key the terminal has sent.
+
+The IPL and EMERGENCY PULL buttons are for fun. They animate the page and
+print a message, and they change nothing in snahost.
+
+The console is read-only. It listens on 127.0.0.1 only, and it refuses
+requests that don't name the host as `127.0.0.1`, `localhost` or `[::1]`,
+which protects against DNS rebinding. It has no external assets.
+
+Because the page is meant to be filmed, it masks MAC addresses (all but
+the vendor part), `user@host`, IPv4 addresses and home-directory names.
+PUs are shown as PU1, PU2 and so on. `--console-reveal` shows everything.
+The screen mirror is not masked: it is whatever the PS/2 itself is
+showing.
+
+The screen mirror is drawn in the [3270 font](https://github.com/rbanffy/3270font)
+by Ricardo Bánffy and others, derived from x3270's. It is included as
+`snahost/fonts/3270-Regular.woff` under its own BSD 3-Clause licence,
+in `snahost/fonts/LICENSE-3270.txt`.
 
 ## Terminal gateway (SSH over SNA)
 
@@ -484,8 +566,10 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `snahost/indfile.py` | IND$FILE file transfer, host side, CUT mode (GET) |
 | `snahost/host.py` | the host: XID negotiation, PU and LU session state machines |
 | `snahost/app.py` | the demo application (HELP, TIME, WHO, ECHO, CLEAR, LOGOFF) |
+| `snahost/console.py`, `console.html` | the operator console: web server, event stream and the page |
 | `tests/test_loopback.py` | a simulated PS/2 that exercises the whole stack |
 | `tests/test_term.py` | the emulator, the colour mapping, and gateway sessions |
+| `tests/test_console.py` | the console: masking, the screen mirror, published state, the server |
 
 ## License
 
@@ -495,6 +579,9 @@ Software Foundation, either version 3 of the License, or (at your option)
 any later version. It is distributed in the hope that it will be useful,
 but WITHOUT ANY WARRANTY. See [LICENSE](LICENSE) for the full text. Every
 source file carries an `SPDX-License-Identifier: GPL-3.0-or-later` line.
+
+The one exception is the bundled 3270 font, `snahost/fonts/3270-Regular.woff`,
+which keeps its own BSD 3-Clause licence (`snahost/fonts/LICENSE-3270.txt`).
 
 ## Versioning
 

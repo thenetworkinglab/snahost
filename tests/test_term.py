@@ -1204,6 +1204,16 @@ class ScreenSizeTests(unittest.TestCase):
                 _screen_arg(bad)
 
 
+    def test_address_hint(self):
+        from snahost.__main__ import address_hint
+        own = bytes.fromhex("020000001234")
+        hint = address_hint(None, None, own)
+        self.assertIn("020000001234", hint[0])
+        self.assertIn("--cm-address", hint[1])
+        self.assertIsNone(address_hint("4000ECA20080", None, own))
+        self.assertIsNone(address_hint(None, "02:00:37:45:00:01", own))
+
+
 class RealPtyTests(unittest.TestCase):
     """One run through a real pseudo-terminal and /bin/sh."""
 

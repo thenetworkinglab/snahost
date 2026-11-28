@@ -5,7 +5,7 @@ EBCDIC is code page 037 (US/Canada)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 EBCDIC = "cp037"
 
@@ -179,7 +179,18 @@ class ScreenBuffer:
         self.chars = [" "] * self.size
         self.color = [0] * self.size
         self.highlight = [0] * self.size
+        # field attribute positions: address -> (attribute bits, field
+        # colour, field highlight); the bits are A_PROT, A_NODISP and so on
+        self.fields: Dict[int, Tuple[int, int, int]] = {}
         self.cursor = 0
+
+    def show_default(self) -> None:
+        """Back to the default size, cleared (SSCP-LU text is always shown
+        at the default size)."""
+        if (self.rows, self.cols) != self.default:
+            self._resize(*self.default)
+        else:
+            self.clear()
 
     def apply(self, stream: bytes) -> "ScreenBuffer":
         if not stream:
@@ -202,10 +213,19 @@ class ScreenBuffer:
         size, pos = self.size, 0
         color = hl = 0
 
+        fields = self.fields
+
         def put(ch: str) -> None:
             nonlocal pos
             self.chars[pos], self.color[pos], self.highlight[pos] = ch, color, hl
+            if fields:
+                fields.pop(pos, None)
             pos = (pos + 1) % size
+
+        def start_field(attr: int, fcolor: int = 0, fhl: int = 0) -> None:
+            nonlocal pos
+            put(" ")
+            fields[(pos - 1) % size] = (attr & 0x3F, fcolor, fhl)
 
         while i < len(stream):
             b = stream[i]
@@ -213,12 +233,16 @@ class ScreenBuffer:
                 pos = dec_addr(stream[i + 1:i + 3]) % size
                 i += 3
             elif b == SF:
-                put(" ")
+                start_field(stream[i + 1] if i + 1 < len(stream) else 0)
                 i += 2
             elif b in (SFE, MF):
                 n = stream[i + 1] if i + 1 < len(stream) else 0
                 if b == SFE:
-                    put(" ")
+                    pairs = {stream[j]: stream[j + 1]
+                             for j in range(i + 2, min(i + 2 + 2 * n,
+                                                       len(stream) - 1), 2)}
+                    start_field(pairs.get(0xC0, 0), pairs.get(0x42, 0),
+                                pairs.get(0x41, 0))
                 i += 2 + 2 * n
             elif b == SA:
                 t, v = stream[i + 1], stream[i + 2]
@@ -256,6 +280,59 @@ class ScreenBuffer:
                 put(bytes([b]).decode(EBCDIC, "replace") if b >= 0x40 else " ")
                 i += 1
         return self
+
+    def overlay(self, addr: int, text: str) -> None:
+        """Characters the terminal operator typed at addr (from an inbound
+        read), shown as the terminal shows them."""
+        for k, ch in enumerate(text):
+            p = (addr + k) % self.size
+            if p in self.fields:
+                break
+            self.chars[p] = ch
+
+    def cells(self) -> List[List[Tuple[str, int, str]]]:
+        """Each row as runs of (text, colour, flags) the way a colour 3270
+        draws it: a Set Attribute colour, else the field's extended colour,
+        else the base colour of the field type (protected normal blue,
+        protected intensified white, unprotected normal green, unprotected
+        intensified red).  flags: h intensified, r reverse, u underscore,
+        b blink.  Non-display fields come out as blanks."""
+        size, fields = self.size, self.fields
+        current = None                  # the field in effect at address 0
+        if fields:
+            current = fields[max(fields)]   # wraps from the last field
+        rows: List[List[Tuple[str, int, str]]] = []
+        run: List[Tuple[str, int, str]] = []
+        text, style = [], None
+        for p in range(size):
+            if p in fields:
+                current = fields[p]
+            attr, fcol, fhl = current or (0, 0, 0)
+            disp = attr & A_NODISP
+            ch = " " if p in fields or disp == A_NODISP else self.chars[p]
+            intense = disp == A_HIGH
+            col = self.color[p] or fcol
+            if not col:
+                if current is None:
+                    col = 0xF4
+                elif attr & A_PROT:
+                    col = 0xF7 if intense else 0xF1
+                else:
+                    col = 0xF2 if intense else 0xF4
+            h = self.highlight[p] or fhl
+            flags = ("h" if intense else "") + {0xF1: "b", 0xF2: "r",
+                                                0xF4: "u"}.get(h, "")
+            st = (col & 0x0F, flags)
+            if st != style and text:
+                run.append(("".join(text), style[0], style[1]))
+                text = []
+            style = st
+            text.append(ch)
+            if (p + 1) % self.cols == 0:
+                run.append(("".join(text), style[0], style[1]))
+                rows.append(run)
+                run, text, style = [], [], None
+        return rows
 
     def line(self, row: int) -> str:
         return "".join(self.chars[row * self.cols:(row + 1) * self.cols])

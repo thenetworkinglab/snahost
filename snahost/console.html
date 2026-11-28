@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SNAHOST System/MAC Operator Console</title>
+<style>
+/* The 3270 font by Ricardo Banffy and others, derived from x3270's
+   (BSD-3-Clause; snahost/fonts/LICENSE-3270.txt) */
+@font-face { font-family: "IBM 3270"; src: url("/fonts/3270-Regular.woff") format("woff"); }
+/* The look of a 1970s machine room: painted steel panels with silkscreened
+   legends, incandescent lamps, mechanical counters, a display station,
+   punched cards, a tape drive and continuous-form printer paper. */
+:root {
+  --room: #262522;
+  --steel: #cdcac0;          /* painted panel */
+  --steel-dk: #a9a395;
+  --steel-ln: #8d8779;
+  --ink: #1b1a18;            /* silkscreen */
+  --blue: #1f6fc5;           /* IBM blue */
+  --plate: #151515;          /* black anodised lamp plate */
+  --legend: #e9e5d8;
+  --lamp-off: #3d3830;
+  --lamp-on: #ffe7a1;
+  --putty: #d9d2bf;          /* display station case */
+  --card: #efe4c4;           /* card stock */
+  --red: #b3261c;
+  --label: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --narrow: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --type: "Courier New", Courier, monospace;
+  --mono: Menlo, "Courier New", monospace;
+  --crt: "IBM 3270", Courier, monospace;
+  /* 3279 colours */
+  --c0: #33ff33; --c1: #8cb8ff; --c2: #ff4a3d; --c3: #ff7fd0;
+  --c4: #33ff33; --c5: #40e0d0; --c6: #ffff55; --c7: #ffffff;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--room); overflow: hidden; }
+body { font-family: var(--label); color: var(--ink); }
+
+#stage {
+  position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px;
+  transform-origin: 50% 50%; transform: translate(-50%, -50%);
+  background: var(--room);
+}
+
+/* -- painted steel panels -------------------------------------------------- */
+.panel {
+  position: absolute; background: var(--steel);
+  box-shadow: inset 0 0 0 1px #a19d92, inset 0 1px 0 2px #dcdad2;
+}
+.silk {
+  font-family: var(--label); font-weight: 700; font-size: 14px;
+  letter-spacing: .03em; text-transform: uppercase; color: var(--ink);
+}
+.ptitle { position: absolute; left: 22px; top: 11px; }
+.lc { text-transform: none; }
+.rule { border-top: 2px solid var(--ink); }
+
+/* -- header: the logo, the nameplate, the meters ------------------------- */
+header.panel { left: 8px; right: 8px; top: 8px; height: 116px; display: flex; align-items: center; padding: 0 30px 0 0; gap: 26px; }
+/* the nameplate's ink sits 5px from the panel's edges: the padding
+   allows for the fonts' own side bearings and the canvas margin */
+.nameplate { position: relative; top: -3.3px; display: flex; flex-direction: column; padding-left: 15px; }  /* centred on its ink, the y included */
+.model { display: flex; align-items: flex-end; }
+.model .sys { font-family: var(--label); font-size: 35.15px; color: #3a3833; line-height: 1; transform: translateY(1.65px); }  /* on MAC's baseline */
+#model { height: 82.6px; display: block; }
+.meters { display: flex; gap: 22px; align-items: flex-end; }
+
+/* panel meter, like the ones on the 360's top panels */
+.vu { margin: 0 auto; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.vu .silk { font-size: 12px; }
+#vu { width: 196px; height: 86px; display: block; }
+#needle { transform-origin: 98px 118px; }
+.counter { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.counter .silk { font-size: 12px; }
+.counter .note { font-family: var(--narrow); font-size: 10px; color: #4a473f; letter-spacing: .04em; text-transform: uppercase; }
+
+/* mechanical drum counter */
+.drums {
+  display: inline-flex; background: #0c0c0b; padding: 4px; gap: 0;
+  border: 1px solid #000; box-shadow: inset 0 0 0 2px #3a3833;
+}
+.drums b + b { border-left: 2px solid #5b5952; }      /* the thin plastic band between wheels */
+.drums b {
+  display: inline-block; width: 22px; height: 34px; overflow: hidden; position: relative;
+  font-family: var(--label); font-weight: 700; font-size: 25px; line-height: 34px;
+  text-align: center; color: #f1ede0;
+  background: #26251f;                               /* flat: no shading */
+}
+.drums b i { display: block; font-style: normal; }
+.drums b.roll i { animation: roll .12s ease-out; }
+@keyframes roll { from { transform: translateY(-100%); } to { transform: translateY(0); } }
+.drums b.lsd { color: #141412; background: #f0eee6; }
+.drums.red b { color: #fff; background: #9c1d14; }
+.drums.small b { width: 17px; height: 26px; font-size: 19px; line-height: 26px; }
+
+/* -- the system control panel ---------------------------------------------- */
+#front { left: 8px; top: 128px; width: 590px; height: 650px; }
+.windows { position: absolute; left: 26px; right: 26px; top: 40px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.win {
+  height: 50px; display: flex; align-items: center; justify-content: center;
+  font-family: var(--label); font-weight: 700; font-size: 15px; letter-spacing: .08em;
+  background: #9b968a; color: #5d594f; border: 3px solid #1d1c1a;
+}
+.win.on { background: #fff3cc; color: #1d1c1a; }
+.win.red.on { background: #ff8f7c; color: #2b0a06; }
+
+/* Lamp rows as on the 360: bulbs set straight into the gray panel, each
+   row under a dark roller strip with its roll number in a window at the
+   left, and two rows of legend: what the row is, a thin white line, then
+   the bit numbers (or lamp names) over the bulbs. */
+.lamprows { position: absolute; left: 26px; right: 26px; top: 104px; display: flex; flex-direction: column; gap: 11px; }
+.lrow { display: flex; flex-direction: column; gap: 6px; }
+.roller { display: grid; grid-template-columns: 34px 1fr; background: #232220; height: 32px; color: #ecebe4; }
+.roller .roll {
+  margin: 4px 6px 4px 5px; background: #cfccc3; color: #1b1a18; display: flex; align-items: center; justify-content: center;
+  font-family: var(--label); font-weight: 700; font-size: 15px;
+}
+.roller .legend { display: flex; flex-direction: column; justify-content: center; padding-right: 8px; }
+.roller .top { font-family: var(--label); font-weight: 700; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; height: 15px; line-height: 15px; display: flex; justify-content: space-between; }
+.roller .top .who { font-weight: 400; text-transform: none; font-family: var(--mono); font-size: 11px; color: #bdbab0; }
+.roller .bot { border-top: 1px solid #ecebe4; height: 14px; line-height: 14px; font-family: var(--label); font-size: 10px; }
+.cols16, .lamps16 { display: grid; grid-template-columns: repeat(4, 1fr); }
+.cols16 .g, .lamps16 .g { display: grid; grid-template-columns: repeat(4, 1fr); justify-items: center; align-items: center; }
+.lamps16 { margin-left: 34px; padding-right: 8px; height: 22px; }
+.lamps16 .g + .g { border-left: 1px solid #8d8779; }   /* the short divider between groups */
+.cols7, .lamps7 { display: grid; grid-template-columns: repeat(7, 1fr); justify-items: center; align-items: center; }
+.lamps7 { margin-left: 34px; padding-right: 8px; height: 22px; }
+.lamp {                                  /* a glass bulb in a thin bezel, flat */
+  width: 18px; height: 18px; border-radius: 50%; background: var(--lamp-off);
+  box-shadow: 0 0 0 1px #1a1815, 0 0 0 3px #a9a59a; transition: background .15s;
+}
+.lamp.on { background: var(--lamp-on); transition: none; }
+.chan .none { font-family: var(--label); font-size: 12px; color: #5d594f; padding: 4px 0 0 34px; letter-spacing: .03em; height: 22px; }
+
+.countrow { position: absolute; left: 26px; right: 26px; top: 458px; display: flex; gap: 18px; }
+
+.controls { position: absolute; left: 26px; right: 26px; top: 524px; bottom: 16px; display: flex; align-items: flex-end; justify-content: space-between; }
+.ctl { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.ctl .silk { font-size: 12px; }
+.loadbtn {                               /* the 360's blue LOAD key */
+  width: 116px; height: 64px; cursor: pointer; border: 2px solid #0e3a7a;
+  background: #1a62c6; font-family: var(--label); font-weight: 700; font-size: 13px;
+  letter-spacing: .1em; color: #e6eefb; box-shadow: 0 4px 0 #0e3a7a;
+}
+.loadbtn:active { transform: translateY(3px); box-shadow: 0 1px 0 #0e3a7a; }
+.dials { display: flex; gap: 10px; }
+.dial { width: 80px; height: 86px; position: relative; }
+.dial .wedge {                          /* black paint on the panel, behind the disc */
+  position: absolute; left: 0; top: 6px; width: 80px; height: 80px; border-radius: 50%;
+  background: conic-gradient(from -10deg, #111 0 20deg, transparent 20deg);
+}
+.dial .disc {                           /* clear plastic */
+  position: absolute; left: 0; top: 6px; width: 80px; height: 80px; border-radius: 50%;
+  background: rgba(255, 255, 255, .10);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .55), inset 0 -2px 3px rgba(0, 0, 0, .10), 0 1px 2px rgba(0, 0, 0, .25);
+  transition: transform .6s cubic-bezier(.3, 1.4, .5, 1);
+}
+.dial .disc span {
+  position: absolute; left: 34px; top: 33px; width: 12px; height: 14px; text-align: center;
+  font-family: var(--label); font-weight: 700; font-size: 10px; line-height: 14px; color: #fff;
+  text-shadow: 0 0 1px rgba(0, 0, 0, .35);
+}
+.dial .knob {                           /* black paint, thin chrome rim */
+  position: absolute; left: 21px; top: 27px; width: 38px; height: 38px; border-radius: 50%; z-index: 1;
+  background: #141414; border: 2px solid #d4d6d8;
+  box-shadow: 0 0 0 1px #7d8083, 0 2px 3px rgba(0, 0, 0, .4);
+}
+.pullknob {
+  width: 96px; height: 96px; border-radius: 50%; cursor: pointer; padding: 0;
+  background: #c7261b; color: #fff; border: 2px solid #d4d6d8;
+  box-shadow: 0 0 0 1px #7d8083, 0 4px 0 #5c0f0a;
+  font-family: var(--label); font-weight: 700; font-size: 12px; line-height: 1.25;
+  letter-spacing: .04em; padding-top: 9px;
+}
+.pullknob:active { transform: translateY(3px); box-shadow: 0 0 0 1px #7d8083, 0 1px 0 #5c0f0a; }
+
+/* -- the display station ------------------------------------------------- */
+#term { left: 602px; top: 128px; width: 914px; height: 650px; background: var(--putty); }
+#term .ptitle { color: #3c3a33; }
+.tabs { position: absolute; right: 26px; top: 6px; display: flex; gap: 4px; }
+.tab { font-family: var(--narrow); font-size: 12px; font-weight: 700; padding: 2px 8px; border: 2px solid #3c3a33; color: #3c3a33; cursor: pointer; text-transform: uppercase; }
+.tab.sel { background: #3c3a33; color: var(--putty); }
+.bezel {
+  position: absolute; left: 22px; right: 22px; top: 36px; bottom: 40px;
+  background: #34322d; padding: 1px;
+}
+.crt { position: relative; width: 100%; height: 100%; background: #0b0c0b; overflow: hidden; }
+.screenbox { position: absolute; left: 0; right: 0; top: 0; bottom: 32px; display: flex; align-items: center; justify-content: center; }
+.screen { position: relative; font-family: var(--crt); font-weight: 400; font-synthesis: none; white-space: pre; line-height: var(--lh); }
+.screen .row { height: var(--lh); }
+.c0 { color: var(--c0); } .c1 { color: var(--c1); } .c2 { color: var(--c2); } .c3 { color: var(--c3); }
+.c4 { color: var(--c4); } .c5 { color: var(--c5); } .c6 { color: var(--c6); } .c7 { color: var(--c7); }
+.fh { font-weight: 700; } .fu { text-decoration: underline; }
+.fr { background: currentColor; } .fr > i { color: #0b0c0b; font-style: normal; }
+.fb { animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.cursor { position: absolute; background: var(--c4); opacity: .75; }   /* steady, no blinking */
+.idle-msg { font-family: var(--crt); font-weight: 400; text-align: center; color: var(--c4); font-size: 21px; line-height: 1.7; }
+.oia {
+  position: absolute; left: 14px; right: 14px; bottom: 6px; height: 26px;
+  border-top: 1px solid #2e5a3a; display: flex; align-items: center; gap: 24px;
+  padding: 0 6px; font-family: var(--crt); font-weight: 400; font-size: 17px; color: var(--c4);
+}
+.oia .lock b { display: inline-block; border: 1px solid currentColor; padding: 0 4px; margin-right: 6px; line-height: 1.1; font-weight: 400; }
+.oia .warn { color: var(--c2); }
+.oia .right { margin-left: auto; }
+.casefoot { position: absolute; left: 30px; right: 30px; bottom: 11px; display: flex; justify-content: space-between; align-items: center; }
+.casefoot .silk { color: #3c3a33; font-size: 12px; }
+.led { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #3a4a3c; margin-left: 8px; vertical-align: -1px; }
+.led.on { background: #5dff8a; }
+
+/* -- sessions (cards) and the tape drive --------------------------------- */
+#side { left: 1520px; top: 128px; width: 392px; height: 650px; }
+#sessions { position: absolute; left: 22px; right: 22px; top: 40px; height: 194px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.pullbox { position: absolute; left: 22px; right: 22px; top: 234px; height: 108px; display: flex; align-items: center; justify-content: center; }
+.pcard {
+  position: relative; background: var(--card); color: #2a2620; padding: 8px 12px 10px 14px;
+  font-family: var(--type); font-weight: 700; font-size: 13px; line-height: 1.45;
+  clip-path: polygon(16px 0, 100% 0, 100% 100%, 0 100%, 0 16px);
+  box-shadow: inset 0 0 0 1px #c9bd98;
+}
+.pcard .cols { font-family: var(--narrow); font-weight: 400; font-size: 7px; letter-spacing: 1.6px; color: #a8875e; white-space: nowrap; overflow: hidden; margin: 0 0 3px 6px; }
+.pcard .interp { letter-spacing: .02em; border-bottom: 1px solid #cdb98f; padding-bottom: 3px; margin-bottom: 4px; display: flex; justify-content: space-between; }
+.pcard .interp .st { color: var(--red); }
+.pcard .f { display: grid; grid-template-columns: 70px 1fr; }
+.pcard .f .k { color: #8c6c46; font-family: var(--narrow); font-size: 11px; letter-spacing: .06em; padding-top: 2px; }
+.pcard .f .v { overflow-wrap: anywhere; }
+.pcard.blank { color: #8c6c46; font-family: var(--narrow); font-weight: 400; font-size: 13px; }
+
+.tape { position: absolute; left: 22px; right: 22px; top: 370px; bottom: 14px; }
+.tape .door { background: #1d1c1a; border: 3px solid #0d0d0c; height: 124px; position: relative; }
+.tape svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.tape .info { margin-top: 10px; font-family: var(--type); font-weight: 700; font-size: 13px; line-height: 1.5; }
+.tape .info .k { font-family: var(--narrow); font-weight: 700; font-size: 11px; letter-spacing: .06em; display: inline-block; width: 88px; color: #4a473f; }
+.tape .info .ok { color: #1d5f2e; } .tape .info .bad { color: var(--red); }
+.tape .bar { height: 10px; border: 2px solid var(--ink); background: #e8e4d8; margin: 7px 0 5px; }
+.tape .bar i { display: block; height: 100%; width: 0; background: var(--ink); transition: width .2s; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.reel { transform-box: fill-box; transform-origin: center; }
+.reel.go { animation: spin 1.1s linear infinite; }
+.reel.go.rev { animation-direction: reverse; }
+
+/* -- printers ------------------------------------------------------------ */
+.printer { top: 782px; height: 290px; }
+#console { left: 8px; width: 1094px; }
+#trace { left: 1106px; width: 806px; }
+.paper {
+  position: absolute; left: 22px; right: 22px; top: 34px; bottom: 26px; overflow: hidden;
+  background: #fbfaf2;
+}
+.paper::before, .paper::after {          /* tractor-feed margins */
+  content: ""; position: absolute; top: 0; bottom: 0; width: 26px; z-index: 1;
+  background: radial-gradient(circle at 13px 50%, var(--steel) 0 4px, transparent 4.5px) 0 100% / 26px 27px repeat-y, #fbfaf2;
+  border-right: 1px dashed #c9c6b8;
+}
+.paper::before { left: 0; }
+.paper::after { right: 0; border-right: 0; border-left: 1px dashed #c9c6b8; }
+.lines {
+  position: absolute; left: 34px; right: 34px; top: 0; bottom: 0;
+  display: flex; flex-direction: column; justify-content: flex-end;
+  font-family: var(--type); font-weight: 700; font-size: 14px; line-height: 18px; white-space: pre;
+  color: #262522;
+}
+.paper.green { background: repeating-linear-gradient(180deg, #d5ead0 0 54px, #fbfaf2 54px 108px) 0 100% / 100% 108px; }
+.paper.blue { background: repeating-linear-gradient(180deg, #d7e3f2 0 54px, #fbfaf2 54px 108px) 0 100% / 100% 108px; }
+.head-bar { position: absolute; left: 22px; right: 22px; bottom: 12px; height: 14px; background: #1d1c1a; }
+.ln { flex: none; height: 18px; overflow: hidden; text-overflow: ellipsis; }
+.ln.W, .ln.E, .ln .in { color: var(--red); }
+.ln.local { color: #1f4ea0; }
+.ln .t { opacity: .7; }
+
+/* offline: the machine is in the manual state */
+#stage.offline .lamp { background: var(--lamp-off); }
+#stage.offline .win:not(#l-manual) { background: #9b968a; color: #5d594f; }
+
+/* the emergency pull dialog: a red tag */
+#modal { position: absolute; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 10; }
+#modal.show { display: flex; }
+.dlg { width: 600px; background: #f2efe4; border: 6px solid var(--red); padding: 26px 32px 24px; }
+.dlg h2 { margin: 0 0 4px; font-family: var(--label); font-size: 30px; letter-spacing: .06em; color: var(--red); }
+.dlg p { margin: 12px 0 24px; font-family: var(--type); font-weight: 700; font-size: 21px; line-height: 1.4; }
+.dlg .btns { display: flex; gap: 14px; justify-content: flex-end; }
+.dlg button { font-family: var(--label); font-weight: 700; font-size: 16px; letter-spacing: .08em; padding: 12px 22px; cursor: pointer; border: 3px solid var(--ink); background: #f2efe4; color: var(--ink); box-shadow: 0 3px 0 #6d685c; }
+.dlg button.danger { background: var(--red); border-color: #5c0f0a; color: #fff; box-shadow: 0 3px 0 #5c0f0a; }
+.shake { animation: shake .5s; }
+@keyframes shake { 10%, 90% { transform: translateX(-2px); } 20%, 80% { transform: translateX(4px); } 30%, 50%, 70% { transform: translateX(-8px); } 40%, 60% { transform: translateX(8px); } }
+</style>
+</head>
+<body>
+<div id="stage">
+  <header class="panel">
+    <div class="nameplate">
+      <div class="model"><span class="sys">System</span><canvas id="model" aria-label="MAC"></canvas></div>
+    </div>
+    <div class="vu"><span class="silk">Throughput</span><svg id="vu" viewBox="0 0 196 86" aria-label="Throughput meter"></svg></div>
+    <div class="meters">
+      <div class="counter"><span class="silk">Time of day</span><span class="drums" id="r-time" data-white="2"></span><span class="note" id="r-date">&nbsp;</span></div>
+      <div class="counter"><span class="silk">Usage meter</span><span class="drums" id="r-up" data-white="2"></span><span class="note" id="r-ver">&nbsp;</span></div>
+      <div class="counter"><span class="silk">MIPS</span><span class="drums" id="r-mips" data-white="1"></span><span class="note">messages in per second</span></div>
+      <div class="counter" id="r-locks-box"><span class="silk">Keyboard locked</span><span class="drums red" id="r-locks"></span><span class="note">every AID key locks a 3270</span></div>
+    </div>
+  </header>
+
+  <section class="panel" id="front">
+    <div class="ptitle silk">System control panel</div>
+    <div class="windows">
+      <div class="win" id="l-system">SYSTEM</div>
+      <div class="win" id="l-wait">WAIT</div>
+      <div class="win red" id="l-manual">MANUAL</div>
+      <div class="win" id="l-load">LOAD</div>
+    </div>
+    <div class="lamprows">
+      <div id="regs" style="display:contents"></div>
+      <div class="lrow chan" id="chan"></div>
+    </div>
+    <div class="countrow">
+      <div class="counter"><span class="silk">Bytes in</span><span class="drums small" id="m-in"></span></div>
+      <div class="counter"><span class="silk">Bytes out</span><span class="drums small" id="m-out"></span></div>
+      <div class="counter"><span class="silk">Sessions</span><span class="drums small" id="m-sess"></span></div>
+    </div>
+    <div class="controls">
+      <div class="ctl" style="margin-bottom: 8px"><button class="loadbtn" id="b-ipl" title="Initial program load">IPL</button></div>  <!-- centred on the LOAD UNIT knobs -->
+      <div class="ctl"><span class="silk">Load unit</span><div class="dials" id="dials"></div></div>
+    </div>
+  </section>
+
+  <section class="panel" id="term">
+    <div class="ptitle silk" id="term-title">Display station</div>
+    <div class="tabs" id="tabs"></div>
+    <div class="bezel"><div class="crt">
+      <div class="screenbox" id="screenbox"></div>
+      <div class="oia" id="oia"></div>
+    </div></div>
+    <div class="casefoot"><span class="silk">Display station · 3270 data stream</span><span class="silk">Power<span class="led on" id="led"></span></span></div>
+  </section>
+
+  <section class="panel" id="side">
+    <div class="ptitle silk">Sessions</div>
+    <div id="sessions"></div>
+    <div class="pullbox"><button class="pullknob" id="b-pull" aria-label="Emergency pull">EMERGENCY<br>PULL</button></div>
+    <div class="tape">
+      <div class="silk" style="font-size:13px;margin-bottom:6px">IND$FILE · tape unit</div>
+      <div class="door"><svg id="reels" viewBox="0 0 332 150"></svg></div>
+      <div class="info" id="xfer"></div>
+    </div>
+  </section>
+
+  <section class="panel printer" id="console">
+    <div class="ptitle silk">Operator console printer</div>
+    <div class="paper green"><div class="lines" id="console-lines"></div></div>
+    <div class="head-bar"></div>
+  </section>
+  <section class="panel printer" id="trace">
+    <div class="ptitle silk">Channel trace · PIU<span class="lc">s</span></div>
+    <div class="paper blue"><div class="lines" id="trace-lines"></div></div>
+    <div class="head-bar"></div>
+  </section>
+
+  <div id="modal">
+    <div class="dlg">
+      <h2>EMERGENCY PULL</h2>
+      <p>ARE YOU SURE? THIS IS A MAINFRAME.</p>
+      <div class="btns"><button id="m-cancel">CANCEL</button><button class="danger" id="m-pull">PULL</button></div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const stage = $("stage");
+const SVG = "http://www.w3.org/2000/svg";
+
+function fit() {
+  const s = Math.min(innerWidth / 1920, innerHeight / 1080);
+  stage.style.transform = `translate(-50%, -50%) scale(${s})`;
+}
+addEventListener("resize", fit); fit();
+
+// -- the header lettering, drawn on canvases so the stripes are measured from
+// the same ink they cut -------------------------------------------------------
+const LOGO_FONT = 'Rockwell, "Rockwell Extra Bold", "Roboto Slab", Georgia, serif';
+
+// Draw `word` into `canvas` at CSS height `cssH`; paint(ctx, x, base, top,
+// height) does the drawing.  Rendered at 3x so it stays sharp when scaled.
+// `pad` (in font units) is the room left around the ink, e.g. half a stroke.
+function letter(canvas, word, weight, cssH, slant, paint, pad = 8) {
+  const PX = 240, k = 3;
+  const probe = document.createElement("canvas").getContext("2d");
+  probe.font = `${weight} ${PX}px ${LOGO_FONT}`;
+  const m = probe.measureText(word);
+  const asc = Math.ceil(m.actualBoundingBoxAscent), desc = Math.ceil(m.actualBoundingBoxDescent);
+  const inkH = asc + desc, padX = Math.ceil(inkH * Math.abs(slant)) + pad;
+  const w = Math.ceil(m.actualBoundingBoxLeft + m.actualBoundingBoxRight) + 2 * padX;
+  const h = inkH + 8;
+  const scale = cssH * k / h;
+  canvas.width = Math.ceil(w * scale); canvas.height = Math.ceil(h * scale);
+  canvas.style.height = cssH + "px"; canvas.style.width = (canvas.width / k).toFixed(1) + "px";
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.transform(1, 0, slant, 1, -slant * (asc + 4), 0);   // lean about the baseline
+  ctx.font = probe.font;
+  paint(ctx, padX + m.actualBoundingBoxLeft, asc + 4, 4, inkH);
+}
+
+function drawLogo() {
+  // MAC in outline, as the 360 is on the System/360's nameplate
+  const mc = $("model");
+  letter(mc, "MAC", 700, 82.6, 0, (ctx, x, base) => {
+    ctx.lineWidth = 6; ctx.lineJoin = "round";
+    ctx.strokeStyle = "#3a3833";
+    ctx.strokeText("MAC", x, base);
+  });
+  spaceModel(2);
+}
+
+// Leave exactly `px` between the ink of "System" and the ink of MAC,
+// whatever the fonts' side bearings are.
+function spaceModel(px) {
+  const sys = document.querySelector(".model .sys"), mc = $("model");
+  mc.style.marginLeft = "0px";
+  const d = mc.getContext("2d").getImageData(0, 0, mc.width, mc.height).data;
+  let first = 0;
+  find: for (let x = 0; x < mc.width; x++)
+    for (let y = 0; y < mc.height; y++)
+      if (d[(y * mc.width + x) * 4 + 3] > 40) { first = x; break find; }
+  const cs = getComputedStyle(sys);
+  const probe = document.createElement("canvas").getContext("2d");
+  probe.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  // both edges in screen pixels, then back to the stage's own pixels
+  const k = stage.getBoundingClientRect().width / 1920;
+  const range = document.createRange();
+  range.selectNodeContents(sys);
+  const sysInk = range.getBoundingClientRect().left + probe.measureText(sys.textContent).actualBoundingBoxRight * k;
+  const mb = mc.getBoundingClientRect();
+  const macInk = mb.left + first * mb.width / mc.width;
+  mc.style.marginLeft = (px - (macInk - sysInk) / k).toFixed(2) + "px";
+}
+(document.fonts ? document.fonts.ready : Promise.resolve()).then(drawLogo);
+drawLogo();
+
+// -- drum counters -------------------------------------------------------------
+// roll=false for counters that change many times a second (a real one
+// would be a blur): they just show the new figure
+// A counter's data-white says how many of its least significant wheels are
+// white with black figures, as on an hour meter.
+function setDrums(el, text, roll = true) {
+  const s = String(text);
+  if (el.childElementCount !== s.length) {
+    const white = +(el.dataset.white || 0);
+    el.innerHTML = [...s].map((ch, i) => `<b${i >= s.length - white ? ' class="lsd"' : ""}><i>${ch}</i></b>`).join("");
+    return;
+  }
+  [...s].forEach((ch, i) => {
+    const b = el.children[i], cell = b.firstChild;
+    if (cell.textContent !== ch) {
+      cell.textContent = ch;
+      if (roll) { b.classList.remove("roll"); void b.offsetWidth; b.classList.add("roll"); }
+    }
+  });
+}
+const padn = (n, w) => String(Math.max(0, Math.floor(n))).padStart(w, "0").slice(-w);
+
+// -- lamp registers ------------------------------------------------------------
+const REGS = [["frames_in", "Frames in"], ["frames_out", "Frames out"], ["pius_in", "PIU<span class=lc>s</span> in"], ["pius_out", "PIU<span class=lc>s</span> out"]];
+const regLamps = {};
+(function buildRegs() {
+  const box = $("regs");
+  const nums = [0, 1, 2, 3].map(g => `<div class="g">${[0, 1, 2, 3].map(b => `<span>${g * 4 + b}</span>`).join("")}</div>`).join("");
+  REGS.forEach(([key, label], i) => {
+    const row = document.createElement("div");
+    row.className = "lrow";
+    row.innerHTML = `<div class="roller"><div class="roll">${i + 1}</div><div class="legend">
+        <div class="top"><span>${label}</span></div><div class="bot cols16">${nums}</div></div></div>
+      <div class="lamps16">${`<div class="g">${"<div class=lamp></div>".repeat(4)}</div>`.repeat(4)}</div>`;
+    box.appendChild(row);
+    regLamps[key] = [...row.querySelectorAll(".lamp")];
+  });
+})();
+// IBM numbers bits from the left: bit 0 is the most significant of 16.
+function showReg(key, v) { regLamps[key].forEach((l, i) => l.classList.toggle("on", !!((v >> (15 - i)) & 1))); }
+
+// -- load unit dials ------------------------------------------------------------
+(function buildDials() {
+  const el = $("dials");
+  for (let d = 0; d < 3; d++) {
+    // the digits are printed round the rim, each turned to face outwards
+    const digits = [...Array(16)].map((_, i) =>
+      `<span style="transform:rotate(${i * 22.5}deg) translateY(-32px)">${i.toString(16).toUpperCase()}</span>`).join("");
+    el.insertAdjacentHTML("beforeend", `<div class="dial"><div class="wedge"></div><div class="disc" id="dial${d}">${digits}</div><div class="knob"></div></div>`);
+  }
+})();
+// the disc turns so the chosen digit sits over the black wedge
+function setDials(hex3) { [...hex3].forEach((h, i) => { $("dial" + i).style.transform = `rotate(${-parseInt(h, 16) * 22.5}deg)`; }); }
+setDials("000");
+
+// -- tape reels -----------------------------------------------------------------
+(function buildReels() {
+  const reel = (cx, id) => `
+    <circle id="${id}-pack" cx="${cx}" cy="72" r="30" fill="#5a4a36"/>
+    <g class="reel" id="${id}">
+      <circle cx="${cx}" cy="72" r="58" fill="none" stroke="#8f8c84" stroke-width="3"/>
+      ${[0, 120, 240].map(a => `<path d="M ${cx} 72 m ${Math.cos((a - 25) * Math.PI / 180) * 54} ${Math.sin((a - 25) * Math.PI / 180) * 54} A 54 54 0 0 1 ${cx + Math.cos((a + 25) * Math.PI / 180) * 54} ${72 + Math.sin((a + 25) * Math.PI / 180) * 54} L ${cx + Math.cos((a + 25) * Math.PI / 180) * 22} ${72 + Math.sin((a + 25) * Math.PI / 180) * 22} A 22 22 0 0 0 ${cx + Math.cos((a - 25) * Math.PI / 180) * 22} ${72 + Math.sin((a - 25) * Math.PI / 180) * 22} Z" fill="rgba(200,196,186,.16)" stroke="#8f8c84" stroke-width="1.5"/>`).join("")}
+      <circle cx="${cx}" cy="72" r="16" fill="#c8c3b6" stroke="#6d685c" stroke-width="2"/>
+      <rect x="${cx - 3}" y="57" width="6" height="9" fill="#3a3833"/>
+    </g>`;
+  $("reels").innerHTML = reel(86, "rl") + reel(246, "rr") +
+    `<line id="tapeline" x1="86" y1="132" x2="246" y2="132" stroke="#5a4a36" stroke-width="3"/>`;
+})();
+function setReels(frac, moving, reverse) {
+  const rmin = 18, rmax = 52;
+  const f = frac === null ? 0.5 : frac;
+  const left = Math.sqrt(rmin * rmin + (1 - f) * (rmax * rmax - rmin * rmin));
+  const right = Math.sqrt(rmin * rmin + f * (rmax * rmax - rmin * rmin));
+  $("rl-pack").setAttribute("r", left.toFixed(1));
+  $("rr-pack").setAttribute("r", right.toFixed(1));
+  const t = $("tapeline");
+  t.setAttribute("y1", (72 + left).toFixed(1)); t.setAttribute("y2", (72 + right).toFixed(1));
+  for (const id of ["rl", "rr"]) {
+    $(id).classList.toggle("go", moving);
+    $(id).classList.toggle("rev", !!reverse);
+  }
+}
+setReels(0, false);
+
+// -- throughput meter: bits per second on a logarithmic scale from 100 bit/s
+// to 16 Mbit/s, Token Ring's top speed (the red zone is beyond this Mac's
+// 10 Mbit/s Ethernet).  The needle is a damped spring chasing the rate,
+// animated every frame, so it swings and settles like a real movement.
+const VU_LO = 2, VU_HI = Math.log10(16e6), VU_SWING = 45;  // log10 bit/s; degrees each side
+const vuPos = (bps) => (Math.log10(bps) - VU_LO) / (VU_HI - VU_LO);   // 0..1 along the scale
+(function buildVu() {
+  const cx = 98, cy = 118, R = 88;      // the pivot is below the face, as on a panel meter
+  const pt = (p, r) => {
+    const a = (-VU_SWING + p * 2 * VU_SWING) * Math.PI / 180;
+    return [cx + Math.sin(a) * r, cy - Math.cos(a) * r];
+  };
+  const arc = (p0, p1, r) => { const [x0, y0] = pt(p0, r), [x1, y1] = pt(p1, r); return `M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 0 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`; };
+  const tick = (p, len, w) => { const [x0, y0] = pt(p, R), [x1, y1] = pt(p, R + len); return `<line x1="${x0.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${y1.toFixed(1)}" stroke="#1b1a18" stroke-width="${w}"/>`; };
+  let ticks = "", nums = "";
+  for (let dec = 2; dec <= 7; dec++) {
+    for (let m = 1; m <= 9; m++) {
+      const bps = m * 10 ** dec;
+      if (bps > 16e6) break;
+      ticks += tick(vuPos(bps), m === 1 ? 8 : 4, m === 1 ? 1.4 : 0.8);
+    }
+  }
+  ticks += tick(1, 8, 1.4);
+  const label = (bps, text, anchor = "middle", dx = 0) => { const [tx, ty] = pt(vuPos(bps), R + 15); return `<text x="${(tx + dx).toFixed(1)}" y="${(ty + 3.5).toFixed(1)}" text-anchor="${anchor}" font-family="Helvetica Neue, Helvetica, Arial" font-size="9.5" fill="#1b1a18">${text}</text>`; };
+  nums = label(100, "100") + label(1e3, "1K") + label(1e4, "10K") + label(1e5, "100K") + label(1e6, "1M") + label(16e6, "16M", "end", 6);
+  $("vu").innerHTML = `
+    <rect x="0" y="0" width="196" height="86" fill="#141412"/>
+    <rect x="4" y="4" width="188" height="78" fill="#f0ead6"/>
+    <clipPath id="face"><rect x="4" y="4" width="188" height="78"/></clipPath>
+    <g clip-path="url(#face)">
+      <path d="${arc(0, 1, R)}" fill="none" stroke="#1b1a18" stroke-width="1.2"/>
+      <path d="${arc(vuPos(1e7), 1, R - 3)}" fill="none" stroke="#b3261c" stroke-width="5"/>
+      ${ticks}${nums}
+      <text x="${cx}" y="68" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial" font-size="11" font-weight="700" fill="#1b1a18">BITS/S</text>
+      <g id="needle" style="transform: rotate(-${VU_SWING + 2}deg)"><line x1="${cx}" y1="${cy}" x2="${cx}" y2="${cy - R - 2}" stroke="#141412" stroke-width="1.6"/></g>
+      <rect x="4" y="73" width="188" height="9" fill="#26251f"/>
+    </g>`;
+})();
+let vuRate = 0, vuLast = null;
+function feedVu(st) {
+  const bytes = st.counters.bytes_in + st.counters.bytes_out;
+  if (vuLast && st.now > vuLast.now && st.now - vuLast.now < 5 && bytes >= vuLast.bytes) {
+    const dt = st.now - vuLast.now, inst = (bytes - vuLast.bytes) * 8 / dt;
+    vuRate += (inst - vuRate) * (1 - Math.exp(-dt / 0.3));   // a VU meter's 300 ms
+  }
+  vuLast = {now: st.now, bytes};
+}
+// the movement: angle and speed of the needle, a slightly underdamped spring
+const needle = {deg: -VU_SWING - 2, vel: 0, t: 0};
+function vuTarget() {
+  if (!connected || vuRate < 100) return -VU_SWING - 2;               // resting on the zero stop
+  return -VU_SWING + Math.min(1, vuPos(vuRate)) * 2 * VU_SWING;
+}
+function moveNeedle(t) {
+  const dt = Math.min(0.05, needle.t ? (t - needle.t) / 1000 : 0);
+  needle.t = t;
+  const k = 90, c = 13;                                               // stiffness, damping
+  needle.vel += (k * (vuTarget() - needle.deg) - c * needle.vel) * dt;
+  needle.deg += needle.vel * dt;
+  const lo = -VU_SWING - 2, hi = VU_SWING + 2;                        // the stops
+  if (needle.deg < lo) { needle.deg = lo; needle.vel = -needle.vel * 0.3; }
+  if (needle.deg > hi) { needle.deg = hi; needle.vel = -needle.vel * 0.3; }
+  $("needle").style.transform = `rotate(${needle.deg.toFixed(2)}deg)`;
+  requestAnimationFrame(moveNeedle);
+}
+requestAnimationFrame(moveNeedle);
+
+// -- state ---------------------------------------------------------------------
+let state = null, connected = false, iplRunning = false;
+const screens = {}, screenOrder = [];
+let pinned = null;
+
+const pad2 = (n) => String(n).padStart(2, "0");
+function hms(s) { s = Math.max(0, Math.floor(s)); return `${pad2(Math.floor(s / 3600) % 100)}${pad2(Math.floor(s / 60) % 60)}${pad2(s % 60)}`; }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c])); }
+function kb(n) { return n >= 10240 ? (n / 1024).toFixed(0) + " KB" : n >= 1024 ? (n / 1024).toFixed(1) + " KB" : n + " B"; }
+function setLamp(id, on) { $(id).classList.toggle("on", !!on); }
+
+function tickClock() {
+  const d = new Date();
+  setDrums($("r-time"), `${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`);
+  $("r-date").textContent = d.toISOString().slice(0, 10);
+  if (state && connected) setDrums($("r-up"), hms(state.uptime + (Date.now() / 1000 - state.now)));
+}
+setDrums($("r-up"), "000000");
+setInterval(tickClock, 250); tickClock();
+setDrums($("r-mips"), "0000"); setDrums($("r-locks"), "0000");
+setDrums($("m-in"), "000000"); setDrums($("m-out"), "000000"); setDrums($("m-sess"), "00");
+
+const LU_STAGES = [["ACTLU", s => s !== "RESET"], ["SSCP", s => s !== "RESET" && s !== "ACTLU_SENT"],
+                   ["BIND", s => ["BIND_SENT", "SDT_SENT", "DATA"].includes(s)],
+                   ["SDT", s => ["SDT_SENT", "DATA"].includes(s)], ["DATA", s => s === "DATA"]];
+
+function renderState() {
+  const st = state;
+  stage.classList.toggle("offline", !connected);
+  setLamp("l-manual", !connected);
+  $("led").classList.toggle("on", connected);
+  if (!st) return;
+  const busy = connected && st.idle !== null && st.idle < 0.6;
+  if (!iplRunning) {
+    setLamp("l-system", connected && st.pus.length > 0);
+    setLamp("l-wait", connected && !busy);
+    for (const [k] of REGS) showReg(k, connected ? st.counters[k] & 0xFFFF : 0);
+  }
+  setDrums($("r-mips"), connected ? padn(Math.round(st.mips * 10), 4) : "0000", false);   // the white wheel is tenths
+  feedVu(st);
+  setDrums($("r-locks"), padn(st.locks, 4));
+  setDrums($("m-in"), padn(st.counters.bytes_in, 6), false);
+  setDrums($("m-out"), padn(st.counters.bytes_out, 6), false);
+  setDrums($("m-sess"), padn(st.pus.reduce((n, pu) => n + pu.lus.filter(l => l.state === "DATA").length, 0), 2));
+  $("r-ver").textContent = "snahost " + st.version;
+  const lu = st.pus.length && st.pus[0].lus.length ? st.pus[0].lus[0] : null;
+  setDials(lu ? "00" + lu.name.slice(-1) : "000");
+  renderChannel(st); renderSessions(st); renderXfer(st); renderOia();
+}
+
+function renderChannel(st) {
+  const el = $("chan");
+  const names = ["LLC2", "ACTPU", ...LU_STAGES.map(([n]) => n)];
+  const roller = (title, who) => `<div class="roller"><div class="roll">5</div><div class="legend">
+      <div class="top"><span>${title}</span><span class="who">${esc(who)}</span></div>
+      <div class="bot cols7">${names.map(n => `<span>${n}</span>`).join("")}</div></div></div>`;
+  if (!st.pus.length) {
+    el.innerHTML = roller("Channel", st.host.macs[0] || "") + `<div class="none">NO PU ON THE CHANNEL · WAITING FOR TEST OR XID</div>`;
+    return;
+  }
+  const pu = st.pus[0], lu = pu.lus[0];
+  const lit = [pu.link === "NORMAL", pu.state === "ACTIVE", ...LU_STAGES.map(([, f]) => !!lu && f(lu.state))];
+  el.innerHTML = roller(`Channel · ${pu.name}${lu ? " · " + lu.name : ""}`, pu.mac) +
+    `<div class="lamps7">${lit.map(on => `<div class="lamp ${on ? "on" : ""}"></div>`).join("")}</div>`;
+}
+
+const STATE_WORDS = {RESET: "RESET", ACTLU_SENT: "ACTLU SENT", ACTIVE: "SSCP-LU", BIND_SENT: "BIND SENT", SDT_SENT: "SDT SENT", DATA: "IN SESSION"};
+const COLS = [...Array(40)].map((_, i) => i + 1).join(" ");
+
+function renderSessions(st) {
+  const el = $("sessions");
+  const lus = st.pus.flatMap(pu => pu.lus.map(lu => [pu, lu]));
+  if (!lus.length) {
+    el.innerHTML = `<div class="pcard blank"><div class="cols">${COLS}</div>NO TERMINAL YET. START THE 3270 SESSION ON THE PS/2.</div>`;
+    return;
+  }
+  el.innerHTML = lus.slice(0, 2).map(([pu, lu]) => {
+    const app = lu.applid ? esc(lu.applid) + (lu.dest ? " TO " + esc(lu.dest) : "") : (lu.state === "ACTIVE" && st.host.uss ? "USS LOGON SCREEN" : "-");
+    return `<div class="pcard"><div class="cols">${COLS}</div>
+      <div class="interp"><span>${esc(lu.name)} ${esc(pu.name)}</span><span class="st">${STATE_WORDS[lu.state] || esc(lu.state)}</span></div>
+      <div class="f"><span class="k">NODE</span><span class="v">${esc(pu.kind.toUpperCase())}</span></div>
+      <div class="f"><span class="k">APPL</span><span class="v">${app.toUpperCase()}</span></div>
+      <div class="f"><span class="k">SCREEN</span><span class="v">${esc(lu.screen)}${lu.watch ? " WATCH" : ""}</span></div>
+      ${lu.caps && lus.length < 2 ? `<div class="f"><span class="k">3270</span><span class="v">${esc(lu.caps.toUpperCase())}</span></div>` : ""}
+      <div class="f"><span class="k">LINK</span><span class="v">${pu.frames_in} IN ${pu.frames_out} OUT</span></div></div>`;
+  }).join("");
+}
+
+function renderXfer(st) {
+  const el = $("xfer");
+  let x = null;
+  for (const pu of st.pus) for (const lu of pu.lus) if (lu.xfer) { if (!x || !lu.xfer.finished) x = lu.xfer; }
+  if (!x) {
+    setReels(0, false);
+    el.innerHTML = `<div><span class="k">STATUS</span>READY · NO TRANSFER</div><div class="bar"><i></i></div><div><span class="k">FILE</span>-</div>`;
+    return;
+  }
+  const get = x.direction === "GET";
+  const frac = x.finished ? 1 : (x.total ? Math.min(1, x.done / x.total) : null);
+  setReels(frac, connected && !x.finished, !get);
+  const rate = x.seconds > 0 ? kb(Math.round(x.done / x.seconds)) + "/S" : "";
+  const bad = x.finished && x.result && !/bytes (sent|received)/.test(x.result);
+  el.innerHTML = `
+    <div><span class="k">${get ? "HOST TO PC" : "PC TO HOST"}</span>${get ? "RECEIVE" : "SEND"} ${esc(x.mode.toUpperCase())}</div>
+    <div><span class="k">FILE</span>${esc(x.name)}</div>
+    <div class="bar"><i style="width:${(frac === null ? 0 : frac * 100).toFixed(1)}%"></i></div>
+    <div><span class="k">BYTES</span>${kb(x.done)}${x.total ? " OF " + kb(x.total) : ""} ${rate} ${x.seconds.toFixed(1)} S</div>
+    <div><span class="k">STATUS</span>${x.finished ? `<span class="${bad ? "bad" : "ok"}">${esc((x.result || "done").toUpperCase())}</span>` : esc(x.state)}</div>`;
+}
+
+// -- the display station ------------------------------------------------------
+function currentKey() {
+  if (pinned && screens[pinned]) return pinned;
+  return screenOrder.length ? screenOrder[screenOrder.length - 1] : null;
+}
+function findLu(key) {
+  if (!state) return null;
+  for (const pu of state.pus) for (const lu of pu.lus) if (lu.key === key) return lu;
+  return null;
+}
+function renderTabs() {
+  const keys = Object.keys(screens), el = $("tabs");
+  if (keys.length < 2) { el.innerHTML = ""; return; }
+  el.innerHTML = `<div class="tab ${pinned ? "" : "sel"}" data-k="">AUTO</div>` +
+    keys.map(k => `<div class="tab ${pinned === k ? "sel" : ""}" data-k="${esc(k)}">${esc(k)}</div>`).join("");
+  for (const t of el.children) t.onclick = () => { pinned = t.dataset.k || null; renderScreen(); };
+}
+
+let lastShape = "", cell = {cw: 10, lh: 20, glyph: 10};
+// the screen font's advance width per em; measured again once the 3270
+// font has loaded, and the screen laid out again
+function measureCh() {
+  const m = document.createElement("span");
+  m.style.cssText = "font-family:" + getComputedStyle(document.documentElement).getPropertyValue("--crt") + ";font-size:100px;position:absolute;visibility:hidden;white-space:pre";
+  m.textContent = "0".repeat(10);
+  document.body.appendChild(m);
+  const w = m.getBoundingClientRect().width / 1000;
+  m.remove();
+  return w || 0.602;
+}
+let CH = measureCh();
+if (document.fonts) document.fonts.load('20px "IBM 3270"').then(() => { CH = measureCh(); lastShape = ""; renderScreen(); });
+
+function renderScreen() {
+  renderTabs();
+  const key = currentKey(), box = $("screenbox");
+  if (!key) {
+    lastShape = "";
+    box.innerHTML = `<div class="idle-msg">NO TERMINAL IN SESSION<br>WAITING FOR THE PS/2 TO CALL THE MAINFRAME<br>(THE MAINFRAME IS THIS MAC)</div>`;
+    $("term-title").textContent = "Display station";
+    renderOia(); return;
+  }
+  const s = screens[key], lu = findLu(key);
+  $("term-title").textContent = `Display station · ${s.lu}${lu && lu.applid ? " · " + lu.applid : ""} · ${s.rows}x${s.cols}`;
+  const shape = `${s.rows}x${s.cols}`;
+  let scr = box.querySelector(".screen");
+  if (!scr || shape !== lastShape) {
+    box.innerHTML = `<div class="screen"></div>`;
+    scr = box.querySelector(".screen");
+    // Rows are a whole number of pixels high.  The 3270 font's cell is
+    // exactly 1 em high and 0.54 em wide, so the font size is the row
+    // height (or less, if 80 columns would not fit).  A tall screen such as
+    // 43x80 has wide, shallow cells, as on a 3270 model 4: the characters
+    // are widened to match (up to half as wide again), which keeps box
+    // lines unbroken; spacing them out would cut the lines into dashes.
+    const W = box.clientWidth - 40, H = box.clientHeight - 20;
+    const lh = Math.floor(H / s.rows);
+    const fs = Math.floor(Math.min(lh, W / s.cols / CH) * 2) / 2;
+    const glyph = CH * fs;
+    const sx = Math.min(1.5, W / s.cols / glyph);
+    scr.style.fontSize = fs + "px";
+    scr.style.setProperty("--lh", lh + "px");
+    scr.style.letterSpacing = "0px";
+    scr.style.transform = sx > 1.01 ? `scaleX(${sx.toFixed(4)})` : "";
+    cell = {cw: glyph, lh, glyph};    // in the screen's own (unscaled) units
+    lastShape = shape;
+  }
+  scr.innerHTML = s.cells.map(row => `<div class="row">${row.map(([t, c, f]) => {
+    const cls = `c${c}` + (f.includes("h") ? " fh" : "") + (f.includes("u") ? " fu" : "") + (f.includes("b") ? " fb" : "") + (f.includes("r") ? " fr" : "");
+    return f.includes("r") ? `<span class="${cls}"><i>${esc(t)}</i></span>` : `<span class="${cls}">${esc(t)}</span>`;
+  }).join("")}</div>`).join("") +
+    `<div class="cursor" style="left:${s.cursor[1] * cell.cw}px;top:${s.cursor[0] * cell.lh}px;width:${cell.glyph.toFixed(1)}px;height:${cell.lh}px"></div>`;
+  renderOia();
+}
+
+function renderOia() {
+  const el = $("oia");
+  if (!connected) { el.innerHTML = `<span class="warn">X COMM</span><span>SNAHOST IS NOT RUNNING</span>`; return; }
+  const key = currentKey(), lu = key ? findLu(key) : null;
+  if (!lu) { el.innerHTML = `<span>4</span><span>NO SESSION</span>`; return; }
+  const parts = [`<span>4${lu.state === "DATA" ? "B" : "A"}</span>`, `<span>${esc(lu.name)}</span>`];
+  if (lu.xfer && !lu.xfer.finished) parts.push(`<span class="lock"><b>X</b>FILE XFER</span>`);
+  else if (lu.watch) parts.push(`<span>WATCH  ATTN STOPS</span>`);
+  else if (lu.locked) parts.push(`<span class="lock"><b>X</b>SYSTEM</span>`);
+  parts.push(`<span class="right">${esc(lu.screen)}</span>`);
+  el.innerHTML = parts.join("");
+}
+
+// -- printers -------------------------------------------------------------------
+function addLines(el, html, keep = 40) {
+  el.insertAdjacentHTML("beforeend", html);
+  while (el.children.length > keep) el.removeChild(el.firstChild);
+}
+function consoleLine(it, local) {
+  return `<div class="ln ${esc(it.lvl || "")} ${local ? "local" : ""}"><span class="t">${esc(it.time)}</span> ${esc(it.id || "       ")} ${esc(it.text)}</div>`;
+}
+function traceLine(it) {
+  const out = it.way === ">>";
+  return `<div class="ln"><span class="t">${esc(it.time)}</span> ${esc(it.pu)} <span class="${out ? "" : "in"}">${out ? "HOST>PU" : "PU>HOST"}</span> ${esc(it.desc)}</div>`;
+}
+function localSay(id, text, lvl = "I") {
+  const d = new Date();
+  addLines($("console-lines"), consoleLine({time: `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`, id, lvl, text}, true));
+}
+
+// -- the event stream -------------------------------------------------------------
+function connect() {
+  const es = new EventSource("/events");
+  es.onopen = () => { connected = true; renderState(); renderScreen(); };
+  es.onerror = () => { connected = false; renderState(); renderOia(); setReels(null, false); };
+  es.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.t === "state") { state = m; connected = true; renderState(); if (!currentKey()) renderScreen(); }
+    else if (m.t === "screen") {
+      screens[m.key] = m;
+      const i = screenOrder.indexOf(m.key); if (i >= 0) screenOrder.splice(i, 1);
+      screenOrder.push(m.key);
+      renderScreen();
+    }
+    else if (m.t === "log") addLines($("console-lines"), m.items.map(it => consoleLine(it)).join(""));
+    else if (m.t === "piu") addLines($("trace-lines"), m.items.map(traceLine).join(""));
+  };
+}
+connect();
+
+// -- the buttons (they change nothing in snahost: this page only reads) ----------
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+$("b-ipl").onclick = async () => {
+  if (iplRunning) return;
+  iplRunning = true;
+  setLamp("l-load", true); setLamp("l-wait", false); setLamp("l-system", false);
+  localSay("SNH000I", "IPL REQUESTED FROM THE SYSTEM CONTROL PANEL");
+  const all = REGS.flatMap(([k]) => regLamps[k]);
+  for (let step = 0; step < 48; step++) {
+    all.forEach((l, i) => l.classList.toggle("on", ((i + step) % 8) < 2));
+    if (step === 14) localSay("SNH001I", "LOADING NUCLEUS FROM DEVICE 3270 ........");
+    if (step === 32) localSay("SNH002I", "SPECIFY SYSTEM PARAMETERS: (NONE. IT IS A MAC.)");
+    await sleep(55);
+  }
+  all.forEach(l => l.classList.remove("on"));
+  await sleep(300);
+  setLamp("l-load", false);
+  localSay("SNH003I", "IPL COMPLETE. NOTHING WAS RESET. THE PS/2 DID NOT NOTICE.");
+  iplRunning = false;
+  renderState();
+};
+$("b-pull").onclick = () => $("modal").classList.add("show");
+$("m-cancel").onclick = () => { $("modal").classList.remove("show"); localSay("SNH910I", "EMERGENCY PULL CANCELLED. WISE."); };
+$("m-pull").onclick = () => {
+  $("modal").classList.remove("show");
+  const b = document.body;
+  b.classList.remove("shake"); void b.offsetWidth; b.classList.add("shake");
+  localSay("SNH911W", "EMERGENCY PULL IGNORED: THIS MAINFRAME IS A MAC.", "W");
+};
+</script>
+</body>
+</html>

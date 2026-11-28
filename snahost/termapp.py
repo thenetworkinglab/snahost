@@ -25,6 +25,7 @@ import colorsys
 import logging
 import re
 import shlex
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
@@ -436,7 +437,13 @@ class TermApp:
             return
         data = self.proc.read()
         if data is None:
+            # The pty can reach end of file a moment before the program
+            # has exited: give it up to half a second to say how it ended.
             status = self.proc.poll()
+            give_up = time.monotonic() + 0.5
+            while status is None and time.monotonic() < give_up:
+                time.sleep(0.01)
+                status = self.proc.poll()
             self._ended("exit %s" % ("?" if status is None else status))
             self.last_output = self.port.clock()
             return
