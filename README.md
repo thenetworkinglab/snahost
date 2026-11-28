@@ -185,7 +185,9 @@ sudo python3 -m snahost -i en6 --cm-address 4000ECA20080 --uss --news
   could change; the panel then shows STALE.
 - **Headlines:** from any RSS or Atom feeds, newest first. Each feed
   gives at most its 15 newest (`"per_feed"`), so a busy feed doesn't
-  crowd out the rest.
+  crowd out the rest. (Reuters has had no public feed since 2020; The
+  Globe and Mail's are at
+  `https://www.theglobeandmail.com/arc/outboundfeeds/rss/category/<section>/`.)
 
 None of the sources needs an API key. A background thread fetches each one
 on its own schedule (weather every 15 minutes, markets every 5, news every
@@ -207,7 +209,8 @@ by itself. **Attn** (Esc on OS/2 CM) hands the keyboard over. Then:
 
 Settings live in `~/.config/snahost/news.json` in your home directory
 (`--news-config FILE` reads another file). Anything left out keeps its
-default; the defaults are BBC World, NPR and Hacker News, IBM, Apple,
+default; the defaults are BBC World, The Guardian (World), NPR and
+Hacker News, IBM, Apple,
 Microsoft and three US indices, and the weather for Poughkeepsie, NY,
 home of the IBM mainframe:
 

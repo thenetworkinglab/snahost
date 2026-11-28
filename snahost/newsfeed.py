@@ -49,6 +49,7 @@ DEFAULTS = {
     "names": {"^DJI": "DOW", "^GSPC": "S&P 500", "^IXIC": "NASDAQ",
               "^GSPTSE": "TSX", "^FTSE": "FTSE 100", "^N225": "NIKKEI"},
     "feeds": [["BBC", "https://feeds.bbci.co.uk/news/world/rss.xml"],
+              ["GUARD", "https://www.theguardian.com/world/rss"],
               ["NPR", "https://feeds.npr.org/1001/rss.xml"],
               ["HN", "https://hnrss.org/frontpage"]],
     "refresh": {"weather": 900, "markets": 300, "news": 600},

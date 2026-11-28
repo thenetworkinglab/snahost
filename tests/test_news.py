@@ -125,7 +125,7 @@ class ServiceTests(unittest.TestCase):
     def test_a_busy_feed_is_capped(self):
         s = service(per_feed=1)
         self.assertEqual(sorted(x.source for x in s.news.data),
-                         ["BBC", "HN", "NPR"])           # one each, by time
+                         ["BBC", "GUARD", "HN", "NPR"])  # one each, by time
 
     def test_failure_keeps_the_old_data_and_marks_it_stale(self):
         s = service()
@@ -141,7 +141,8 @@ class ServiceTests(unittest.TestCase):
         s = service(fail=("bbci",))
         self.assertNotIn("BBC", {x.source for x in s.news.data})
         self.assertFalse(s.news.stale)
-        self.assertTrue(service(fail=("bbci", "npr", "hnrss")).news.stale)
+        self.assertTrue(service(fail=("bbci", "guardian", "npr", "hnrss"))
+                        .news.stale)
 
     def test_config_file(self):
         with tempfile.TemporaryDirectory() as d:
@@ -249,7 +250,8 @@ class ScreenTests(unittest.TestCase):
         svc = newsfeed.NewsService(dict(newsfeed.DEFAULTS),
                                    fetch=fake_fetch(fail=("open-meteo",
                                                           "yahoo", "bbci",
-                                                          "npr", "hnrss")))
+                                                          "guardian", "npr",
+                                                          "hnrss")))
         svc.refresh("weather")
         rig = self.connect(svc)
         screen = rig.pc.screens[-1]
