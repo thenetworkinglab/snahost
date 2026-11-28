@@ -48,8 +48,9 @@ def main(argv=None) -> int:
         description="Fake SNA host (VTAM/boundary function) over 802.2 LLC2.")
     p.add_argument("--version", action="version",
                    version="snahost " + __version__)
-    p.add_argument("-i", "--interface", required=True,
-                   help="wired Ethernet interface, e.g. en5")
+    p.add_argument("-i", "--interface",
+                   help="wired Ethernet interface for SNA over 802.2, e.g. "
+                   "en5 (needs root); optional with --tn3270")
     p.add_argument("--mac", help="answer as this MAC (or comma-separated "
                    "MACs) instead of the interface's own; promiscuous mode")
     p.add_argument("--cm-address", metavar="HEX",
@@ -157,6 +158,14 @@ def main(argv=None) -> int:
                    "~/.config/snahost/news.json")
     p.add_argument("--news-config", metavar="FILE",
                    help="read the NEWS settings from FILE instead")
+    p.add_argument("--tn3270", nargs="?", type=int, const=2323,
+                   metavar="PORT",
+                   help="also serve the applications to TN3270 emulators "
+                   "(x3270, c3270, wc3270 ...) on PORT (default 2323); "
+                   "needs no root and no -i")
+    p.add_argument("--tn3270-bind", default="127.0.0.1", metavar="ADDR",
+                   help="address for --tn3270 (default 127.0.0.1, this Mac "
+                   "only; 0.0.0.0 lets the network in)")
     p.add_argument("--console", nargs="?", type=int, const=3270,
                    metavar="PORT",
                    help="serve the operator console, a live web page of "
@@ -173,6 +182,8 @@ def main(argv=None) -> int:
                    help="-v: SNA trace, -vv: also every LLC frame")
     p.add_argument("--log", help="also write the log to this file")
     a = p.parse_args(argv)
+    if not a.interface and a.tn3270 is None:
+        p.error("give -i INTERFACE (SNA over 802.2), --tn3270, or both")
 
     handlers = [logging.StreamHandler(sys.stdout)]
     if a.log:
@@ -187,15 +198,19 @@ def main(argv=None) -> int:
     if a.verbose >= 2:
         logging.getLogger("snahost").setLevel(logging.DEBUG)
 
-    from .bpf import BpfTransport
-    try:
-        tr = BpfTransport(a.interface,
-                          promisc=bool(a.sniff or a.mac or a.cm_address))
-    except PermissionError as e:
-        print("snahost: %s" % e, file=sys.stderr)
-        return 1
+    tr = None
+    if a.interface:
+        from .bpf import BpfTransport
+        try:
+            tr = BpfTransport(a.interface,
+                              promisc=bool(a.sniff or a.mac or a.cm_address))
+        except PermissionError as e:
+            print("snahost: %s" % e, file=sys.stderr)
+            return 1
 
-    if a.cm_address:
+    if not tr:
+        readings, macs = [], [bytes(6)]
+    elif a.cm_address:
         readings = llc.cm_address_readings(llc.parse_mac(a.cm_address))
         macs = [m for _, m in readings]
     elif a.mac:
@@ -228,8 +243,19 @@ def main(argv=None) -> int:
         from .newsfeed import NewsService, load_config
         news = NewsService(load_config(a.news_config))
         cfg.news = news
-    host = Host(macs, tr.send, time.monotonic, cfg,
-                observed=a.console is not None)
+    host = Host(macs, tr.send if tr else (lambda raw: None), time.monotonic,
+                cfg, observed=a.console is not None)
+    tn = None
+    if a.tn3270 is not None:
+        from .tn3270 import TnServer
+        try:
+            tn = TnServer(host, a.tn3270_bind, a.tn3270)
+        except OSError as e:
+            print("snahost: TN3270 on %s port %d: %s" % (
+                a.tn3270_bind, a.tn3270, e), file=sys.stderr)
+            if tr:
+                tr.close()
+            return 1
     con = None
     if a.console is not None:
         from .console import Console
@@ -240,25 +266,43 @@ def main(argv=None) -> int:
             print("snahost: operator console on port %d: %s" % (a.console, e),
                   file=sys.stderr)
             con.stop()
-            tr.close()
+            if tn:
+                tn.close()
+            if tr:
+                tr.close()
             return 1
 
-    log.info("snahost %s on %s  SAP %02X  LUs %s  APPLID %s", __version__,
-             a.interface,
-             cfg.sap, ",".join("%02X" % x for x in cfg.locaddrs), cfg.applid)
-    log.info("screen %s%s", cfg.screen,
-             ", query" if cfg.query or cfg.screen == "auto" else "")
-    if readings:
+    if tr:
+        log.info("snahost %s on %s  SAP %02X  LUs %s  APPLID %s", __version__,
+                 a.interface, cfg.sap,
+                 ",".join("%02X" % x for x in cfg.locaddrs), cfg.applid)
+        log.info("screen %s%s", cfg.screen,
+                 ", query" if cfg.query or cfg.screen == "auto" else "")
+    else:
+        log.info("snahost %s, TN3270 only (no -i: no SNA over 802.2)",
+                 __version__)
+    if tn:
+        log.info("TN3270 on %s port %d: connect a 3270 emulator, e.g. "
+                 "c3270 %s:%d", tn.bind, tn.port,
+                 "127.0.0.1" if tn.bind in ("0.0.0.0", "::") else tn.bind,
+                 tn.port)
+        if tn.bind not in ("127.0.0.1", "::1", "localhost"):
+            log.warning("TN3270 is open to the network on %s, with no "
+                        "password: anyone who can reach port %d can use "
+                        "the applications%s", tn.bind, tn.port,
+                        ", including the SSH gateway with your ssh keys"
+                        if cfg.term is not None else "")
+    if tr and readings:
         log.info("CM destination address %s; answering on:",
                  a.cm_address.upper())
         for label, m in readings:
             log.info("    %s  (%s)", llc.mac_str(m), label)
-    else:
+    elif tr:
         for m in macs:
             log.info("host MAC %s  (byte-bit-reversed: %s)",
                      llc.mac_str(m).replace(":", "").upper(),
                      llc.mac_str(llc.bitswap_mac(m)).replace(":", "").upper())
-    for line in address_hint(a.cm_address, a.mac, tr.mac) or []:
+    for line in (address_hint(a.cm_address, a.mac, tr.mac) if tr else []) or []:
         log.warning(line)
     if cfg.term is not None:
         log.info("terminal gateway: APPLID %s runs %s", cfg.term_applid,
@@ -267,7 +311,8 @@ def main(argv=None) -> int:
         news.start()
         log.info("NEWS application: weather for %s, %d tickers, %d feeds",
                  news.place, len(news.cfg["tickers"]), len(news.cfg["feeds"]))
-    log.info("Remote SAP %02X.  Ctrl-C to stop.", cfg.sap)
+    log.info("Remote SAP %02X.  Ctrl-C to stop." % cfg.sap if tr
+             else "Ctrl-C to stop.")
 
     def _stop(signum, frame):
         raise KeyboardInterrupt          # kill / closed terminal: as Ctrl-C
@@ -276,11 +321,12 @@ def main(argv=None) -> int:
 
     try:
         while True:
-            r, _, _ = select.select([tr] + list(host.watched), [], [], 0.05)
+            r, _, _ = select.select(([tr] if tr else []) + list(host.watched),
+                                    [], [], 0.05)
             for fd in r:
                 if fd is not tr:
                     host.on_fd(fd)
-            if tr in r:
+            if tr and tr in r:
                 for raw in tr.recv():
                     if a.sniff:
                         _sniff(raw)
@@ -289,10 +335,11 @@ def main(argv=None) -> int:
             if con is not None:
                 con.poll()
     except KeyboardInterrupt:
-        log.info("shutting down: UNBIND / DACTLU / DACTPU / DISC")
+        log.info("shutting down: UNBIND / DACTLU / DACTPU / DISC" if tr
+                 else "shutting down")
         host.shutdown()
         end = time.monotonic() + 2.0
-        while time.monotonic() < end and host.busy:
+        while tr and time.monotonic() < end and host.busy:
             r, _, _ = select.select([tr], [], [], 0.05)
             if r:
                 for raw in tr.recv():
@@ -303,10 +350,13 @@ def main(argv=None) -> int:
         host.close_apps()                # never leave a program running
         if news is not None:
             news.stop()
+        if tn is not None:
+            tn.close()
         if con is not None:
             con.poll(force=True)
             con.stop()
-        tr.close()
+        if tr:
+            tr.close()
     return 0
 
 

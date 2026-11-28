@@ -61,6 +61,32 @@ class Config:
     news_applid: str = "NEWS"
     show_screens: bool = False
 
+    def applications(self) -> List[str]:
+        apps = [self.applid.upper(), "SNAHOST"]
+        if self.term is not None:
+            apps.append(self.term_applid.upper())
+        if self.news is not None:
+            apps.append(self.news_applid.upper())
+        return list(dict.fromkeys(apps))
+
+    def make_app(self, applid: str, port, data: Optional[str]):
+        """The application for applid, talking to its terminal through
+        port (an SNA LU session or a TN3270 connection)."""
+        if self.term is not None and applid == self.term_applid.upper():
+            return TermApp(applid, port, self.term, dest=data)
+        if self.news is not None and applid == self.news_applid.upper():
+            from .newsapp import NewsApp
+            return NewsApp(applid, port, self.news)
+        return DemoApp(applid, port.session_info)
+
+
+def parse_logon(text: str, default: str) -> Tuple[str, Optional[str]]:
+    """LOGON APPLID(x) DATA(y) -> ("X", "y"); APPLID defaults to default."""
+    m = re.search(r"APPLID\(\s*([^)\s]*)\s*\)", text, re.I)
+    d = re.search(r"DATA\(\s*([^)]*?)\s*\)", text, re.I)
+    return (m.group(1).upper() if m else default.upper(),
+            d.group(1) if d else None)
+
 
 def parse_screen(s: str) -> Tuple[int, int]:
     """"43x80" -> (43, 80).  ValueError unless it is at least 24x80 and
@@ -260,27 +286,19 @@ class LuSession:
             self._uss_command(text)
 
     def applications(self) -> List[str]:
-        cfg = self.pu.host.cfg
-        apps = [cfg.applid.upper(), "SNAHOST"]
-        if cfg.term is not None:
-            apps.append(cfg.term_applid.upper())
-        if cfg.news is not None:
-            apps.append(cfg.news_applid.upper())
-        return list(dict.fromkeys(apps))
+        return self.pu.host.cfg.applications()
 
     def _uss_command(self, text: str) -> None:
         words = text.upper().replace("(", " ").replace(")", " ").split()
         if not words:
             self.send_uss_screen()
         elif words[0] == "LOGON":
-            m = re.search(r"APPLID\(\s*([^)\s]*)\s*\)", text, re.I)
-            d = re.search(r"DATA\(\s*([^)]*?)\s*\)", text, re.I)
-            applid = m.group(1).upper() if m else self.pu.host.cfg.applid
+            applid, data = parse_logon(text, self.pu.host.cfg.applid)
             if applid not in self.applications():
                 self.send_uss_screen("APPLID %s is not available" % applid)
                 return
             self.applid = applid
-            self.logon_data = d.group(1) if d else None
+            self.logon_data = data
             self.bind()
         else:
             self.send_uss_screen("Unknown command %s" % words[0])
@@ -347,13 +365,7 @@ class LuSession:
             self._start_app()
 
     def _make_app(self):
-        cfg = self.pu.host.cfg
-        if cfg.term is not None and self.applid == cfg.term_applid.upper():
-            return TermApp(self.applid, self, cfg.term, dest=self.logon_data)
-        if cfg.news is not None and self.applid == cfg.news_applid.upper():
-            from .newsapp import NewsApp
-            return NewsApp(self.applid, self, cfg.news)
-        return DemoApp(self.applid, self.session_info)
+        return self.pu.host.cfg.make_app(self.applid, self, self.logon_data)
 
     def _start_app(self) -> None:
         out = self.app.start()
@@ -600,17 +612,46 @@ class PuSession:
         self.peer_xid: bytes = b""
         self.peer_xid_desc = ""
         self.sabme_at: Optional[float] = None
+        self.ipl_at: Optional[float] = None
 
     # -- LLC events -------------------------------------------------------
     def _link_up(self) -> None:
         self.sabme_at = None
+        log.info("%s: LLC2 up, sending ACTPU", self.name)
+        self._activate()
+
+    def _activate(self) -> None:
         self.snf.clear()
         self.pending.clear()
         self.lus = {a: LuSession(self, a) for a in self.host.cfg.locaddrs}
         self.state = "ACTPU_SENT"
-        log.info("%s: LLC2 up, sending ACTPU", self.name)
         self.send_request(0x00, 0x00, sna.sc_rh(), sna.ACTPU_COLD,
                           expedited=True, on_rsp=self._actpu_rsp)
+
+    IPL_WAIT = 5.0       # go on with ACTPU if DACTPU isn't answered by then
+
+    def reipl(self) -> bool:
+        """The operator pressed IPL: end the LU-LU sessions (UNBIND),
+        DACTLU each LU and DACTPU the PU, then activate it all again from
+        ACTPU.  The LLC2 link stays up.  False if there is no PU to IPL."""
+        if not self.link.up or self.state in ("LINK", "IPL"):
+            return False
+        log.info("%s: IPL from the operator console: UNBIND, DACTLU, DACTPU,"
+                 " then ACTPU and ACTLU again", self.name)
+        for lu in self.lus.values():
+            lu.deactivate()
+        self.state = "IPL"
+        self.ipl_at = self.host.clock() + self.IPL_WAIT
+        self.send_request(0x00, 0x00, sna.sc_rh(), sna.DACTPU, expedited=True,
+                          on_rsp=lambda rsp: self._ipl_reactivate())
+        return True
+
+    def _ipl_reactivate(self) -> None:
+        if self.state != "IPL":
+            return
+        self.ipl_at = None
+        log.info("%s: IPL: sending ACTPU", self.name)
+        self._activate()
 
     def _link_down(self, why: str) -> None:
         log.info("%s: link lost (%s); sessions reset", self.name, why)
@@ -728,6 +769,10 @@ class PuSession:
         self.link.tick()
         for lu in list(self.lus.values()):
             lu.tick()
+        if self.ipl_at is not None and self.host.clock() >= self.ipl_at:
+            log.warning("%s: IPL: no answer to DACTPU; activating anyway",
+                        self.name)
+            self._ipl_reactivate()
         if (self.sabme_at is not None and self.host.clock() >= self.sabme_at
                 and self.link.state == "DISC"):
             self.sabme_at = None
@@ -760,6 +805,7 @@ class Host:
         self.bytes_in = self.bytes_out = 0
         self.pius_in = self.pius_out = 0
         self.piu_log: Optional[deque] = deque(maxlen=400) if observed else None
+        self.tn = None                  # the TN3270 server, if there is one
         self.cfg = cfg or Config()
         self.pus: Dict[Tuple[bytes, int], PuSession] = {}
         self.last_xid: Dict[Tuple[bytes, int], bytes] = {}
@@ -942,6 +988,15 @@ class Host:
     def tick(self) -> None:
         for pu in list(self.pus.values()):
             pu.tick()
+        if self.tn is not None:
+            self.tn.tick()
+
+    def reipl(self) -> int:
+        """IPL every attached PU (see PuSession.reipl); how many."""
+        n = sum(1 for pu in list(self.pus.values()) if pu.reipl())
+        if not n:
+            log.info("IPL: no PU is attached")
+        return n
 
     def shutdown(self) -> None:
         for pu in self.pus.values():
@@ -953,6 +1008,9 @@ class Host:
         for pu in self.pus.values():
             for lu in pu.lus.values():
                 lu._drop_app()
+        if self.tn is not None:
+            for s in list(self.tn.sessions):
+                s._end_app()
 
     def disconnect_all(self) -> None:
         for pu in self.pus.values():

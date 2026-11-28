@@ -252,6 +252,40 @@ class ServerTests(unittest.TestCase):
         c.close()
         self.assertEqual(r.status, 404)
 
+    def post(self, path, token=None, origin=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.con.port, timeout=5)
+        headers = {"Content-Length": "0"}
+        if token is not None:
+            headers["X-Snahost-Token"] = token
+        if origin is not None:
+            headers["Origin"] = origin
+        c.request("POST", path, headers=headers)
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status
+
+    def test_ipl_needs_the_token_and_a_local_origin(self):
+        self.assertIn(self.con.token.encode(), self.request("/")[1].read())
+        self.assertEqual(self.post("/ipl"), 403)
+        self.assertEqual(self.post("/ipl", token="wrong"), 403)
+        self.assertEqual(self.post("/ipl", token=self.con.token,
+                                   origin="http://evil.example"), 403)
+        self.assertEqual(self.post("/nothing", token=self.con.token), 404)
+        self.con.poll(force=True)
+        self.assertNotIn("DACTPU", self.rig.pc.requests)     # nothing queued
+        here = "http://127.0.0.1:%d" % self.con.port
+        self.assertEqual(self.post("/ipl", token=self.con.token, origin=here),
+                         202)
+        self.con.poll(force=True)                  # the main loop runs it
+        self.rig.pump()
+        self.rig.advance(1.0)
+        self.assertIn("DACTPU", self.rig.pc.requests)
+        after = self.rig.pc.requests[self.rig.pc.requests.index("DACTPU"):]
+        self.assertEqual(after[:3], ["DACTPU", "ACTPU", "ACTLU"])
+        lu = next(iter(self.rig.host.pus.values())).lus[2]
+        self.assertEqual(lu.state, "DATA")
+
     def test_fonts_and_nothing_else(self):
         c, r = self.request("/fonts/3270-Regular.woff")
         body = r.read()

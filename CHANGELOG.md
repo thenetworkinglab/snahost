@@ -93,6 +93,19 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   sends a 24x80 BIND instead. Addresses past 4095 use 14-bit addressing,
   so 62x160 works. The default is still 24x80.
 
+- **TN3270 (`--tn3270 [PORT]`):** the same applications (SNAHOST, the
+  SSH gateway, NEWS) for any TN3270 emulator over TCP, default port 2323
+  on 127.0.0.1 (`--tn3270-bind` to open it). It needs no root and no
+  `-i`. It negotiates the terminal type, binary and end-of-record (RFC 1576),
+  takes the screen size from the model, sends a Query to -E models, maps
+  Telnet IP/BRK to Attn, and starts each connection at a 3270 USS screen.
+  NEWS stays live while you type, since TCP has no half-duplex direction.
+- **IPL on the operator console** really re-IPLs: UNBIND, DACTLU and
+  DACTPU, then ACTPU, ACTLU and the logon again, with the LLC2 link kept
+  up. It needs a per-run token from the page and a local Origin, and runs
+  on the main loop.
+- **ANIMATION switch** on the console: freezes the lamps, meters and
+  counters; the screen mirror, printer and trace stay live.
 - **NEWS application (`--news`):** `LOGON APPLID(NEWS)` shows a live
   world news screen: weather (Open-Meteo), delayed market quotes with a
   trend (Yahoo Finance chart data) and headlines from RSS or Atom feeds,
@@ -114,8 +127,9 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   - A throughput meter (bits per second, logarithmic up to Token Ring's
     16 Mbit/s), a MIPS
     (messages in per second) readout, a KEYBOARD LOCKED count,
-    and IPL and EMERGENCY PULL buttons that change nothing.
-  - It is read-only, listens on 127.0.0.1, refuses other Host names, and
+    an IPL button (see below) and an EMERGENCY PULL that changes nothing.
+  - Its only action is IPL. It listens on 127.0.0.1, refuses other Host
+    names, and
     masks MAC addresses, user@host, IPv4 addresses and home directories
     unless `--console-reveal` is given.
 - The console's screen mirror uses the 3270 font (v3.0.1, BSD

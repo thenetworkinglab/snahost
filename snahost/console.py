@@ -7,11 +7,13 @@ log and the PIU trace.
     sudo python3 -m snahost -i en5 ... --console
     then open http://127.0.0.1:3270/
 
-The page only reads.  Nothing in the browser can change what snahost does,
-and the server listens on 127.0.0.1 only, answering only requests that name
-it as 127.0.0.1, localhost or [::1] (against DNS rebinding).  The main loop
-calls poll(); the HTTP server runs in its own threads and only ever sends
-what poll() published.
+The page's one action is IPL (POST /ipl).  It needs a random token that
+is put in the page at startup, so no other web page can send it, and a
+local Origin; the HTTP thread only queues it and the main loop carries it
+out.  The server listens on 127.0.0.1 only, answering only requests that
+name it as 127.0.0.1, localhost or [::1] (against DNS rebinding).  The
+main loop calls poll(); the HTTP server runs in its own threads and
+otherwise only sends what poll() published.
 
 Unless reveal=True, MAC addresses (all but the vendor part), user@host,
 IPv4 addresses and home directories are masked in what the page shows.
@@ -19,9 +21,12 @@ The screen mirror is not masked: it is what the PS/2 is showing anyway.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import logging
+import queue
 import re
+import secrets
 import threading
 import time
 import weakref
@@ -155,7 +160,13 @@ class Console:
         self.wall = wall
         self.started = wall()
         here = Path(__file__).parent
-        self.page = (here / "console.html").read_bytes()
+        # The page's only action, IPL, needs this token, which only the
+        # page itself has (a web page elsewhere can't read it), and runs
+        # on the main loop, never in an HTTP thread.
+        self.token = secrets.token_urlsafe(18)
+        self.actions: "queue.SimpleQueue[str]" = queue.SimpleQueue()
+        self.page = (here / "console.html").read_bytes().replace(
+            b"__SNAHOST_TOKEN__", self.token.encode())
         # the 3270 font (BSD-3-Clause, see fonts/LICENSE-3270.txt), served
         # from here so the page needs nothing from the internet
         self.fonts = {name: (here / "fonts" / name).read_bytes()
@@ -184,6 +195,14 @@ class Console:
     # -- main thread -----------------------------------------------------------
     def poll(self, force: bool = False) -> None:
         now = self.wall()
+        while True:
+            try:
+                action = self.actions.get_nowait()
+            except queue.Empty:
+                break
+            if action == "ipl":
+                log.info("IPL pressed on the operator console")
+                self.host.reipl()
         self._remember_xfers()
         logs = self.tap.take()
         if logs:
@@ -210,7 +229,13 @@ class Console:
         for pu in list(self.host.pus.values()):
             for lu in list(pu.lus.values()):
                 out.append(("%s %s" % (self.mask.pu(pu.name), lu.name), lu))
+        for s in self._tn_sessions():
+            out.append((s.name, s))
         return out
+
+    def _tn_sessions(self) -> list:
+        tn = getattr(self.host, "tn", None)
+        return list(tn.sessions) if tn is not None else []
 
     def _new_pius(self) -> List[dict]:
         plog = self.host.piu_log
@@ -257,24 +282,8 @@ class Console:
         idle = (h.clock() - plog[-1][0]) if plog else None
         pus = []
         for pu in list(h.pus.values()):
-            lus = []
-            for lu in list(pu.lus.values()):
-                key = "%s %s" % (m.pu(pu.name), lu.name)
-                app = lu.app
-                x = self._xfers.get(key)
-                lus.append({
-                    "key": key, "name": lu.name, "state": lu.state,
-                    "applid": lu.applid if lu.state in (
-                        "BIND_SENT", "SDT_SENT", "DATA") else None,
-                    "dest": m.text(getattr(app, "dest", None) or "") or None,
-                    "screen": "%dx%d" % lu.screen_size,
-                    "slu": lu.slu_cap,
-                    "caps": lu.caps.summary() if lu.caps else None,
-                    "locked": lu.state in ("BIND_SENT", "SDT_SENT") or (
-                        lu.state == "DATA" and lu.direction_ours),
-                    "watch": bool(getattr(app, "watching", False)),
-                    "aids": self._count_locks(lu),
-                    "xfer": x.progress() if x is not None else None})
+            lus = [self._lu_entry("%s %s" % (m.pu(pu.name), lu.name), lu)
+                   for lu in list(pu.lus.values())]
             pus.append({
                 "name": m.pu(pu.name), "mac": m.mac(pu.remote_mac),
                 "kind": _peer_kind(pu.peer_xid),
@@ -282,6 +291,15 @@ class Console:
                 "link": pu.link.state, "state": pu.state,
                 "frames_in": pu.link.frames_in,
                 "frames_out": pu.link.frames_out, "lus": lus})
+        tns = self._tn_sessions()
+        if tns:                    # TN3270 clients, shown as one more "PU"
+            pus.append({
+                "name": "TN3270", "mac": "TCP port %d" % h.tn.port,
+                "kind": "TN3270 " + ", ".join(
+                    sorted({s.ttype or "?" for s in tns})),
+                "xid": None, "link": "NORMAL", "state": "ACTIVE",
+                "frames_in": 0, "frames_out": 0,
+                "lus": [self._lu_entry(s.name, s) for s in tns]})
         cfg = h.cfg
         apps = ([cfg.applid.upper()] + ([cfg.term_applid] if cfg.term else [])
                 + ([cfg.news_applid] if getattr(cfg, "news", None) else []))
@@ -298,6 +316,24 @@ class Console:
                 "mips": self._mips_now(), "locks": self.locks_total,
                 "idle": round(idle, 1) if idle is not None else None,
                 "pus": pus}
+
+    def _lu_entry(self, key: str, lu) -> dict:
+        """One terminal: an SNA LU session or a TN3270 connection."""
+        m, app = self.mask, lu.app
+        x = self._xfers.get(key)
+        return {
+            "key": key, "name": lu.name, "state": lu.state,
+            "applid": lu.applid if lu.state in (
+                "BIND_SENT", "SDT_SENT", "DATA") else None,
+            "dest": m.text(getattr(app, "dest", None) or "") or None,
+            "screen": "%dx%d" % lu.screen_size,
+            "slu": lu.slu_cap,
+            "caps": lu.caps.summary() if lu.caps else None,
+            "locked": lu.state in ("BIND_SENT", "SDT_SENT") or (
+                lu.state == "DATA" and lu.direction_ours),
+            "watch": bool(getattr(app, "watching", False)),
+            "aids": self._count_locks(lu),
+            "xfer": x.progress() if x is not None else None}
 
     def screen(self, key: str, lu) -> dict:
         b = lu.mirror
@@ -388,6 +424,26 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        """POST /ipl: queue an IPL.  Needs the page's token in an
+        X-Snahost-Token header (which also forces a browser to ask first
+        for any other site), a local Host and, if sent, a local Origin."""
+        c = self.console
+        n = int(self.headers.get("Content-Length") or 0)
+        if n:
+            self.rfile.read(min(n, 4096))
+        origin = (self.headers.get("Origin") or "").lower()
+        ok_origins = {"http://%s:%d" % (h, c.port)
+                      for h in ("127.0.0.1", "localhost", "[::1]")}
+        token = self.headers.get("X-Snahost-Token") or ""
+        if (not self._host_ok() or (origin and origin not in ok_origins)
+                or not hmac.compare_digest(token, c.token)):
+            return self._plain(403, "refused\n")
+        if self.path.split("?")[0] != "/ipl":
+            return self._plain(404, "not found\n")
+        c.actions.put("ipl")
+        self._plain(202, "IPL queued\n")
 
     def do_GET(self):
         if not self._host_ok():

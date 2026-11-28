@@ -167,6 +167,45 @@ Other options:
 - `--version` prints the version.
 - Ctrl-C shuts down cleanly: UNBIND, DACTLU, DACTPU, then DISC.
 
+## TN3270: the same applications over TCP
+
+Not everyone has a PS/2 and an 802.2 network. `--tn3270` serves the same
+applications (SNAHOST, the SSH gateway and NEWS) to any TN3270 emulator,
+such as x3270, c3270, wc3270, Vista or Mocha. It needs no root and no
+`-i`:
+
+```bash
+python3 -m snahost --tn3270 --ssh --news
+```
+
+```bash
+c3270 127.0.0.1:2323
+```
+
+(`brew install x3270` installs c3270 and x3270 on a Mac.)
+
+- **Protocol:** plain TN3270 (RFC 1576): Telnet terminal type, then binary
+  and end-of-record both ways.
+- **Screen size:** from the terminal model. IBM-3278-2 is 24x80, -3 is
+  32x80, -4 is 43x80 and -5 is 27x132. An `-E` (extended) model also gets a
+  Read Partition Query, for colours and box drawing.
+- **Logon:** each connection starts at a 3270 USS screen: `LOGON
+  APPLID(...)`, and `LOGOFF` disconnects.
+- **Attn:** Telnet Interrupt Process (or Break) is the 3270's Attn key.
+- **No half-duplex:** snahost can write at any time, so NEWS stays live
+  while you type.
+- **The operator console** shows TN3270 connections next to the SNA ones,
+  screen mirror included.
+
+`--tn3270 PORT` picks another port (the default is 2323).
+`--tn3270-bind 0.0.0.0` lets other machines in. There is no password: anyone
+who can reach the port can use the applications, including the SSH
+gateway with your ssh keys and agent. snahost warns about this at startup.
+Keep it on 127.0.0.1 unless you trust the network.
+
+`-i` and `--tn3270` work together: the PS/2 over SNA and emulators over
+TCP, at the same time.
+
 ## NEWS: weather, markets and headlines
 
 `--news` offers a third application at the USS logon,
@@ -286,12 +325,22 @@ shows:
   ("messages in per second", PIUs from the PS/2) and a KEYBOARD LOCKED
   count, one for every AID key the terminal has sent.
 
-The IPL and EMERGENCY PULL buttons are for fun. They animate the page and
-print a message, and they change nothing in snahost.
+**IPL** really re-IPLs: snahost ends the LU-LU sessions (UNBIND), sends
+DACTLU for each LU and DACTPU for the PU, then activates everything again
+from ACTPU, as if the host had just been loaded. The LLC2 link stays up.
+The LOAD lamp stays lit until the LUs are active again. EMERGENCY PULL is
+still just for fun: it asks if you're sure, and does nothing.
 
-The console is read-only. It listens on 127.0.0.1 only, and it refuses
-requests that don't name the host as `127.0.0.1`, `localhost` or `[::1]`,
-which protects against DNS rebinding. It has no external assets.
+The **ANIMATION** switch, next to IPL, freezes the lamps, meters and
+counters while the screen mirror, the printer and the trace stay live.
+The page remembers the setting.
+
+IPL is the console's only action. It listens on 127.0.0.1 only, and it
+refuses requests that don't name the host as `127.0.0.1`, `localhost` or
+`[::1]`, which protects against DNS rebinding. IPL also needs a random
+token that snahost puts in the page at startup (another web site can't
+read it), and a local Origin; the action is queued and carried out by
+snahost's main loop. The page has no external assets.
 
 Because the page is meant to be filmed, it masks MAC addresses (all but
 the vendor part), `user@host`, IPv4 addresses and home-directory names.
@@ -631,10 +680,12 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `snahost/console.py`, `console.html` | the operator console: web server, event stream and the page |
 | `snahost/newsfeed.py` | NEWS data: weather, quotes and feeds, fetched in the background |
 | `snahost/newsapp.py` | the NEWS 3270 application |
+| `snahost/tn3270.py` | the TN3270 server: Telnet negotiation, records, the USS screen |
 | `tests/test_loopback.py` | a simulated PS/2 that exercises the whole stack |
 | `tests/test_term.py` | the emulator, the colour mapping, and gateway sessions |
 | `tests/test_console.py` | the console: masking, the screen mirror, published state, the server |
 | `tests/test_news.py` | NEWS: feed parsing, the service with fake fetches, the screens |
+| `tests/test_tn3270.py` | TN3270 with a scripted client over a real socket |
 
 ## License
 

@@ -150,9 +150,15 @@ class NewsApp:
         elif int(now) != self.last_sec:
             self._send(final=False, full=False, rows=[0])  # the clock
 
+    @property
+    def duplex(self) -> bool:
+        """TN3270: no half-duplex direction, so the screen stays live while
+        the keyboard is free, and Attn has nothing to hand over."""
+        return bool(getattr(self.port, "full_duplex", False))
+
     def on_signal(self) -> None:
         """Attn: stop updating and hand over the keyboard."""
-        if not self.live:
+        if not self.live or self.duplex:
             return
         log.info("%s: NEWS: Attn, keyboard to the terminal", self.port.name)
         self.live = False
@@ -174,7 +180,7 @@ class NewsApp:
                 return None, True
         elif aid == "PF13" or text == "LIVE":
             self.live = True
-            self._send(final=False, full=True)
+            self._send(final=self.duplex, full=True)
             return None, False
         elif aid == "PF5" or text == "REFRESH":
             self.service.refresh_soon()
@@ -352,7 +358,7 @@ class NewsApp:
     def _status_text(self) -> str:
         if self.msg:
             return self.msg
-        if self.live:
+        if self.live and not self.duplex:
             return LIVE_MSG
         return KEYS_STORY if self.view is not None else KEYS_DASH
 
@@ -365,7 +371,11 @@ class NewsApp:
         cv = self._draw()
         self.seen = self.service.version
         self.last_sec = int(self.wall())
-        wcc = 0xC0 | (0x02 if final else 0) | (0x01 if final else 0)
+        # final: keyboard restore and reset MDT.  TN3270's live updates
+        # restore the keyboard too (it is never handed over) but must not
+        # reset MDT, or what is being typed would not be sent.
+        wcc = 0xC0 | (0x02 if final or self.duplex else 0) | (
+            0x01 if final else 0)
         out = bytearray([self.erase_cmd if full else ds3270.CMD_WRITE, wcc])
         for r in (range(self.trows) if full or rows is None else rows):
             out += termapp.row_stream(cv.vt, r, self.use_ge)

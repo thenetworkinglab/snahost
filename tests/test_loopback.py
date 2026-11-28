@@ -219,6 +219,45 @@ class Rig:
         self.advance(1.5)
 
 
+class IplTests(unittest.TestCase):
+    def test_reipl_reactivates_everything(self):
+        rig = Rig()
+        rig.bring_up()
+        n = len(rig.pc.requests)
+        self.assertEqual(rig.host.reipl(), 1)
+        rig.pump()
+        rig.advance(1.0)
+        self.assertEqual(rig.pc.requests[n:],
+                         ["UNBIND", "DACTLU", "DACTPU", "ACTPU", "ACTLU",
+                          "BIND", "SDT", "data"])
+        pu = next(iter(rig.host.pus.values()))
+        self.assertEqual((pu.state, pu.lus[2].state), ("ACTIVE", "DATA"))
+        self.assertEqual(rig.host.reipl(), 1)       # and again
+
+    def test_unanswered_dactpu_times_out(self):
+        rig = Rig()
+        rig.bring_up()
+        answer = rig.pc.link.on_data
+
+        def ignore_dactpu(data):                    # a PC that never answers
+            if data[9:11] == sna.DACTPU:
+                rig.pc.requests.append("DACTPU (ignored)")
+                return
+            answer(data)
+        rig.pc.link.on_data = ignore_dactpu
+        n = len(rig.pc.requests)
+        rig.host.reipl()
+        rig.pump()
+        rig.advance(2.0)
+        self.assertEqual(rig.pc.requests[n:],
+                         ["UNBIND", "DACTLU", "DACTPU (ignored)"])
+        rig.advance(4.0)                            # past IPL_WAIT
+        self.assertEqual(rig.pc.requests[n + 3:n + 5], ["ACTPU", "ACTLU"])
+
+    def test_no_pu_no_ipl(self):
+        self.assertEqual(Rig().host.reipl(), 0)
+
+
 class CodecTests(unittest.TestCase):
     def test_address_roundtrip(self):
         for a in (0, 1, 79, 80, 1919, 4095):

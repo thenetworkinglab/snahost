@@ -4,6 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="snahost-token" content="__SNAHOST_TOKEN__">
 <title>SNAHOST System/MAC Operator Console</title>
 <style>
 /* The 3270 font by Ricardo Banffy and others, derived from x3270's
@@ -137,6 +138,12 @@ header.panel { left: 8px; right: 8px; top: 8px; height: 116px; display: flex; al
 
 .countrow { position: absolute; left: 26px; right: 26px; top: 458px; display: flex; gap: 18px; }
 
+.toggle { display: flex; flex-direction: column; align-items: center; gap: 3px; cursor: pointer; user-select: none; }
+.toggle .pos { font-family: var(--label); font-weight: 700; font-size: 10px; color: var(--ink); line-height: 1; }
+.toggle .plate { width: 34px; height: 46px; border-radius: 3px; background: #b9b5a9; position: relative; box-shadow: inset 0 0 0 1px #8d8779; }
+.toggle .plate::before { content: ""; position: absolute; left: 11px; top: 17px; width: 12px; height: 12px; border-radius: 50%; background: #2b2a27; }
+.toggle .bat { position: absolute; left: 13px; width: 8px; height: 20px; border-radius: 4px; background: #d4d6d8; box-shadow: 0 0 0 1px #7d8083; top: 4px; transition: top .12s; }
+.toggle.off .bat { top: 22px; }
 .controls { position: absolute; left: 26px; right: 26px; top: 524px; bottom: 16px; display: flex; align-items: flex-end; justify-content: space-between; }
 .ctl { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .ctl .silk { font-size: 12px; }
@@ -322,7 +329,8 @@ header.panel { left: 8px; right: 8px; top: 8px; height: 116px; display: flex; al
       <div class="counter"><span class="silk">Sessions</span><span class="drums small" id="m-sess"></span></div>
     </div>
     <div class="controls">
-      <div class="ctl" style="margin-bottom: 8px"><button class="loadbtn" id="b-ipl" title="Initial program load">IPL</button></div>  <!-- centred on the LOAD UNIT knobs -->
+      <div class="ctl" style="margin-bottom: 8px"><button class="loadbtn" id="b-ipl" title="Initial program load: deactivates and reactivates the PU and its LUs">IPL</button></div>  <!-- centred on the LOAD UNIT knobs -->
+      <div class="ctl"><div class="toggle" id="anim" role="switch" aria-label="Animation" title="Freeze the lamps, meters and counters (the screen stays live)"><span class="pos">ON</span><div class="plate"><div class="bat"></div></div><span class="pos">OFF</span></div><span class="silk">Animation</span></div>
       <div class="ctl"><span class="silk">Load unit</span><div class="dials" id="dials"></div></div>
     </div>
   </section>
@@ -583,7 +591,21 @@ function vuTarget() {
   if (!connected || vuRate < 100) return -VU_SWING - 2;               // resting on the zero stop
   return -VU_SWING + Math.min(1, vuPos(vuRate)) * 2 * VU_SWING;
 }
+// -- the ANIMATION switch: off freezes lamps, meters and counters; the screen,
+// the printer and the trace stay live
+let frozen = localStorage.getItem("snahost-animation") === "off";
+function setFrozen(f) {
+  frozen = f;
+  localStorage.setItem("snahost-animation", f ? "off" : "on");
+  $("anim").classList.toggle("off", f);
+  $("anim").setAttribute("aria-checked", String(!f));
+  for (const id of ["rl", "rr"]) $(id).style.animationPlayState = f ? "paused" : "";
+}
+$("anim").onclick = () => setFrozen(!frozen);
+setFrozen(frozen);
+
 function moveNeedle(t) {
+  if (frozen) { needle.t = 0; requestAnimationFrame(moveNeedle); return; }
   const dt = Math.min(0.05, needle.t ? (t - needle.t) / 1000 : 0);
   needle.t = t;
   const k = 90, c = 13;                                               // stiffness, damping
@@ -609,6 +631,7 @@ function kb(n) { return n >= 10240 ? (n / 1024).toFixed(0) + " KB" : n >= 1024 ?
 function setLamp(id, on) { $(id).classList.toggle("on", !!on); }
 
 function tickClock() {
+  if (frozen) return;
   const d = new Date();
   setDrums($("r-time"), `${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`);
   $("r-date").textContent = d.toISOString().slice(0, 10);
@@ -630,21 +653,24 @@ function renderState() {
   $("led").classList.toggle("on", connected);
   if (!st) return;
   const busy = connected && st.idle !== null && st.idle < 0.6;
-  if (!iplRunning) {
-    setLamp("l-system", connected && st.pus.length > 0);
-    setLamp("l-wait", connected && !busy);
-    for (const [k] of REGS) showReg(k, connected ? st.counters[k] & 0xFFFF : 0);
-  }
-  setDrums($("r-mips"), connected ? padn(Math.round(st.mips * 10), 4) : "0000", false);   // the white wheel is tenths
   feedVu(st);
-  setDrums($("r-locks"), padn(st.locks, 4));
-  setDrums($("m-in"), padn(st.counters.bytes_in, 6), false);
-  setDrums($("m-out"), padn(st.counters.bytes_out, 6), false);
-  setDrums($("m-sess"), padn(st.pus.reduce((n, pu) => n + pu.lus.filter(l => l.state === "DATA").length, 0), 2));
+  if (!frozen) {
+    if (!iplRunning) {
+      setLamp("l-system", connected && st.pus.length > 0);
+      setLamp("l-wait", connected && !busy);
+      for (const [k] of REGS) showReg(k, connected ? st.counters[k] & 0xFFFF : 0);
+    }
+    setDrums($("r-mips"), connected ? padn(Math.round(st.mips * 10), 4) : "0000", false);   // the white wheel is tenths
+    setDrums($("r-locks"), padn(st.locks, 4));
+    setDrums($("m-in"), padn(st.counters.bytes_in, 6), false);
+    setDrums($("m-out"), padn(st.counters.bytes_out, 6), false);
+    setDrums($("m-sess"), padn(st.pus.reduce((n, pu) => n + pu.lus.filter(l => l.state === "DATA").length, 0), 2));
+    const lu = st.pus.length && st.pus[0].lus.length ? st.pus[0].lus[0] : null;
+    setDials(lu ? "00" + lu.name.slice(-1) : "000");
+    renderChannel(st);
+  }
   $("r-ver").textContent = "snahost " + st.version;
-  const lu = st.pus.length && st.pus[0].lus.length ? st.pus[0].lus[0] : null;
-  setDials(lu ? "00" + lu.name.slice(-1) : "000");
-  renderChannel(st); renderSessions(st); renderXfer(st); renderOia();
+  renderSessions(st); renderXfer(st); renderOia();
 }
 
 function renderChannel(st) {
@@ -696,7 +722,7 @@ function renderXfer(st) {
   }
   const get = x.direction === "GET";
   const frac = x.finished ? 1 : (x.total ? Math.min(1, x.done / x.total) : null);
-  setReels(frac, connected && !x.finished, !get);
+  setReels(frac, connected && !x.finished && !frozen, !get);
   const rate = x.seconds > 0 ? kb(Math.round(x.done / x.seconds)) + "/S" : "";
   const bad = x.finished && x.result && !/bytes (sent|received)/.test(x.result);
   el.innerHTML = `
@@ -832,24 +858,36 @@ function connect() {
 }
 connect();
 
-// -- the buttons (they change nothing in snahost: this page only reads) ----------
+// -- the buttons: IPL asks snahost to re-IPL (POST /ipl, with the page's token);
+// EMERGENCY PULL changes nothing ----------------------------------------------
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+// IPL: snahost deactivates and reactivates the PU and its LUs.  The lamps
+// chase and LOAD stays lit until the LUs are active again (or 15 s pass).
+const TOKEN = document.querySelector('meta[name="snahost-token"]').content;
 $("b-ipl").onclick = async () => {
   if (iplRunning) return;
+  let r;
+  try {
+    r = await fetch("/ipl", {method: "POST", headers: {"X-Snahost-Token": TOKEN}});
+  } catch (e) { r = null; }
+  if (!r || r.status !== 202) {
+    localSay("SNH990E", "IPL REFUSED: " + (r ? r.status : "SNAHOST NOT RUNNING"), "E");
+    return;
+  }
   iplRunning = true;
   setLamp("l-load", true); setLamp("l-wait", false); setLamp("l-system", false);
-  localSay("SNH000I", "IPL REQUESTED FROM THE SYSTEM CONTROL PANEL");
   const all = REGS.flatMap(([k]) => regLamps[k]);
-  for (let step = 0; step < 48; step++) {
+  const ready = () => state && state.pus.length > 0 && state.pus.every(pu => pu.state === "ACTIVE"
+      && pu.lus.length > 0 && pu.lus.every(lu => lu.state === "ACTIVE" || lu.state === "DATA"));
+  const t0 = Date.now();
+  for (let step = 0; ; step++) {
     all.forEach((l, i) => l.classList.toggle("on", ((i + step) % 8) < 2));
-    if (step === 14) localSay("SNH001I", "LOADING NUCLEUS FROM DEVICE 3270 ........");
-    if (step === 32) localSay("SNH002I", "SPECIFY SYSTEM PARAMETERS: (NONE. IT IS A MAC.)");
     await sleep(55);
+    const t = Date.now() - t0;
+    if ((t > 2500 && ready()) || t > 15000 || (t > 1500 && state && !state.pus.length)) break;
   }
   all.forEach(l => l.classList.remove("on"));
-  await sleep(300);
   setLamp("l-load", false);
-  localSay("SNH003I", "IPL COMPLETE. NOTHING WAS RESET. THE PS/2 DID NOT NOTICE.");
   iplRunning = false;
   renderState();
 };
