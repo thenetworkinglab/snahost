@@ -7,4 +7,4 @@ Edition Communications Manager 3270 emulation.  Standard library only
 Versions are calendar based: YYYY.MM.DD-N, N counting releases that day.
 """
 
-__version__ = "2026.11.25-2"
+__version__ = "2026.11.29-1"

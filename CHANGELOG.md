@@ -3,7 +3,15 @@
 All notable changes to snahost are recorded here. Versions are calendar
 based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
-## Unreleased
+## 2026.11.29-1
+
+The PS/2 can now reach a Unix shell through the mainframe. This release
+adds an SSH gateway with IND$FILE file transfer, IBM Personal
+Communications 4.0 support, bigger screens, a live NEWS application, a
+TN3270 server for ordinary emulators, and an operator console styled
+after the System/360. It was tested on an IBM PS/2 Model 70 with
+OS/2 1.3 EE Communications Manager and with PCOMM 4.0 under Windows for
+Workgroups 3.11.
 
 ### Added
 
@@ -52,8 +60,8 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
     input, Set Cursor + Get until CM reports end of file, then the file
     is written through the gateway's ssh connection (`cat >`, or `cat >>`
     for APPEND). ASCII transfers arrive in code page 437 and are stored as
-    UTF-8; with CRLF, line ends become Unix ones. Open and Get match x3270's TSO trace byte for
-    byte. Not yet tried on the PS/2.
+    UTF-8; with CRLF, line ends become Unix ones. Open and Get match
+    x3270's TSO trace byte for byte. Tested on the PS/2 with CM.
   - **Scrollback:** PF19/PF20 page back and forward through the last
     2000 lines that scrolled off the top; any other key returns. PF1 now
     cycles through two pages of key help and the session details.
@@ -102,7 +110,7 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   NEWS stays live while you type, since TCP has no half-duplex direction.
 - **IPL on the operator console** really re-IPLs: UNBIND, DACTLU and
   DACTPU, then ACTPU, ACTLU and the logon again, with the LLC2 link kept
-  up. It needs a per-run token from the page and a local Origin, and runs
+  up. Tested with OS/2 1.3 CM and PCOMM. It needs a per-run token from the page and a local Origin, and runs
   on the main loop.
 - **ANIMATION switch** on the console: freezes the lamps, meters and
   counters; the screen mirror, printer and trace stay live.
@@ -125,20 +133,18 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   - The sessions, IND$FILE progress, the log with `SNH123I`-style
     message numbers, and the PIU trace.
   - A throughput meter (bits per second, logarithmic up to Token Ring's
-    16 Mbit/s), a MIPS
-    (messages in per second) readout, a KEYBOARD LOCKED count,
-    an IPL button (see below) and an EMERGENCY PULL that changes nothing.
+    16 Mbit/s), a MIPS (messages in per second) readout, a KEYBOARD
+    LOCKED count, an IPL button (see below) and an EMERGENCY PULL that
+    changes nothing.
   - Its only action is IPL. It listens on 127.0.0.1, refuses other Host
-    names, and
-    masks MAC addresses, user@host, IPv4 addresses and home directories
-    unless `--console-reveal` is given.
+    names, and masks MAC addresses, user@host, IPv4 addresses and home
+    directories unless `--console-reveal` is given.
 - The console's screen mirror uses the 3270 font (v3.0.1, BSD
   3-Clause, bundled in `snahost/fonts/` with its licence), in IBM green
   and pale blue.
 - `ds3270.ScreenBuffer` now records field attributes and gives each cell's
   colour and highlighting (`cells()`); IND$FILE transfers report their
   progress (`progress()`).
-
 - **A warning at startup when no `--cm-address` or `--mac` is given.**
   snahost then answers only on the interface's own address and doesn't
   listen promiscuously, so a PC calling another address is never seen.

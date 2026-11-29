@@ -42,10 +42,10 @@ def screen_text(msg):
 class MaskTests(unittest.TestCase):
     def test_masks_what_should_not_be_filmed(self):
         m = Masker()
-        s = m.text("PU@00:00:70: new partner 00:00:c0:7d:09:28 at "
+        s = m.text("PU@00:00:70: new partner 00:00:c0:12:34:56 at "
                    "4000ECA20080 for operator@studio.local 10.1.2.3 "
                    "/Users/someone/.ssh/x")
-        self.assertNotIn("7d:09:28", s)
+        self.assertNotIn("12:34:56", s)
         self.assertIn("00:00:c0:··:··:··", s)
         self.assertIn("4000EC······", s)
         self.assertIn("PU1:", s)
