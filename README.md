@@ -156,8 +156,9 @@ Other options:
   BIND leaves the alternate screen size to the terminal (screen size
   X'03'), the Query Reply says what it is, and the SSH gateway is laid
   out to fill it, for example 41 terminal rows on PCOMM's 43x80 or 132
-  columns on 27x132. It implies `--query`. A 24x80 terminal such as OS/2
-  1.3 CM stays at 24x80. `--screen 43x80` (any ROWSxCOLS) sets the
+  columns on 27x132. It implies `--query`. OS/2 1.3 CM reports the
+  model set in its session: model 2 stays at 24x80, and model 3 (32x80)
+  fills a VGA display without scrolling. `--screen 43x80` (any ROWSxCOLS) sets the
   alternate size without asking. The default is `24x80`.
 - `--console` serves the operator console, a live web page, at
   `http://127.0.0.1:3270/` (see below). `--console 8080` picks another
