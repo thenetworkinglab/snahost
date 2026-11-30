@@ -3,11 +3,14 @@
 All notable changes to snahost are recorded here. Versions are calendar
 based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
-## Unreleased
+## 2026.11.30-1
 
-Tested on OS/2 2.11: Communications Manager/2 1.11 over 802.2 (SNAHOST,
-the SSH gateway, NEWS and IND$FILE), and IBM TCP/IP 2.0 for OS/2's
-tn3270 and PMANT over TN3270.
+snahost now works with OS/2 2.11 as well as 1.3. Communications
+Manager/2 1.11 connects over 802.2 just as OS/2 1.3 EE's Communications
+Manager does, with SNAHOST, the SSH gateway, NEWS and IND$FILE. The
+tn3270 and PMANT clients in IBM TCP/IP 2.0 for OS/2 connect over
+TN3270. The README now lists every tested client, and has setup notes
+and download sources for OS/2 2.11.
 
 ### Added
 
