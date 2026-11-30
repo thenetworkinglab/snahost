@@ -5,10 +5,19 @@ VTAM, and a 3270 application behind them. It's written in plain Python 3.9
 using only the standard library. It talks native SNA over raw Ethernet
 frames, with no TCP/IP, no DLSw and no tunnelling.
 
-**Status:** a complete session works with OS/2 1.3 Extended Edition
-Communications Manager 3270 emulation on an IBM PS/2 Model 70: XID3
+**Status:** complete sessions work on an IBM PS/2 Model 70: XID
 negotiation, LLC2, ACTPU/ACTLU, a USS logon, BIND/SDT, 3270 screens in
-both directions, and logoff. See [CHANGELOG.md](CHANGELOG.md) for versions.
+both directions, IND$FILE, and logoff. See [CHANGELOG.md](CHANGELOG.md)
+for versions. Tested with:
+
+| System | Client | Connection |
+|---|---|---|
+| OS/2 1.3 EE | Communications Manager | SNA over 802.2 |
+| DOS 6.22, Windows for Workgroups 3.11 | IBM Personal Communications 4.0 | SNA over 802.2, and TN3270 (Telnet3270) |
+| OS/2 2.11 | Communications Manager/2 1.11 | SNA over 802.2 |
+| OS/2 2.11 | IBM TCP/IP 2.0 `tn3270` and `PMANT` | TN3270, with `--tn3270-channel` |
+
+x3270 and c3270 on the Mac are used for TN3270 too.
 
 ```
  PS/2 Model 70 (OS/2 1.3 EE)                       Mac (snahost)
@@ -570,10 +579,53 @@ takes well under a second.
 3. **Start Communications Manager** with that configuration. In the 3270
    window, Enter is right Ctrl, Reset is left Ctrl, and PF1–12 are F1–12.
 
+## OS/2 2.11 with Communications Manager/2 1.11
+
+OS/2 1.3 EE's Communications Manager doesn't run on OS/2 2.x. CM/2 1.11
+does, over the LAN Adapter and Protocol Support (LAPS) from Network
+Transport Services/2 1.02. It negotiates as a T2.1 node, reverses each
+byte of the destination address as CM 1.3 does, and works the same way:
+the USS logon, SNAHOST, the SSH gateway, NEWS and IND$FILE (CUT mode; its
+Query Reply has Graphic Escape but no DFT).
+
+**Where to find the software:**
+
+- **CM/2 1.11** and **NTS/2 1.02:** at
+  [fsck.technology](https://fsck.technology/software/IBM/OS2%20Applications/IBM%20Communications%20Manager%202%201.11/),
+  with NTS/2 in its
+  [Network Transport Services 2 1.02](https://fsck.technology/software/IBM/OS2%20Applications/IBM%20Communications%20Manager%202%201.11/Network%20Transport%20Services%202%201.02/)
+  folder. Its "Utilities" disk image is unreadable there, but it isn't
+  needed.
+- **IBM TCP/IP 2.0 for OS/2:** on
+  [WinWorld](https://winworldpc.com/product/ibm-tcp-ip-for-os-2/2x). The
+  3.5" set includes its own LAPS disk.
+
+1. **LAPS.** Run `LAPS` from NTS/2 Disk 1, install, then configure: the
+   adapter is **Standard Microsystems EtherCard PLUS Micro Channel
+   Adapters** (for an SMC/WD 8003E/A), with its MCA slot number, and the
+   protocol is **IBM IEEE 802.2**. The Micro Channel driver reads its RAM
+   address from the card's POS settings, so there is none to set. Reboot
+   and check `C:\IBMCOM\LANTRAN.LOG`. The NTS/2 "Utilities" disk is not
+   needed.
+2. **CM/2 setup:** 3270 emulation over a LAN (IEEE 802.2):
+   - **Network ID** and **Local node name:** any names of up to 8
+     letters and digits; snahost doesn't check them.
+   - **Local Node ID:** keep `05D`, and any 5 hex digits after it.
+   - **LAN destination address:** `4000ECA20080`.
+   - **Terminal sessions:** 1 (LU `02`; `--lu 2,3` for two).
+   - **Printer sessions:** 0.
+
+TCP/IP 2.0 for OS/2 can share the same LAPS: its own LAPS disk adds the
+**IBM TCP/IP** protocol to the adapter next to 802.2. It warns that a
+newer LAPS is installed; replacing it worked here. See
+[Older emulators](#older-emulators-ibm-tcpip-20-for-os2) for its TN3270
+clients.
+
 ## IBM Personal Communications 4.0 for Windows 3.1x
 
 PCOMM works too, as a PU 2.0 (XID format 0, node type 2), and with
-`--screen auto` it can use its bigger screen sizes.
+`--screen auto` it can use its bigger screen sizes. Its Telnet3270
+session works over TCP/IP with [`--tn3270 23`](#tn3270-the-same-applications-over-tcp).
 
 **Where to find the software:**
 

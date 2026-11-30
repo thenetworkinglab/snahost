@@ -5,6 +5,10 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
 ## Unreleased
 
+Tested on OS/2 2.11: Communications Manager/2 1.11 over 802.2 (SNAHOST,
+the SSH gateway, NEWS and IND$FILE), and IBM TCP/IP 2.0 for OS/2's
+tn3270 and PMANT over TN3270.
+
 ### Added
 
 - **`--tn3270-channel`:** sends the channel form of the 3270 commands
