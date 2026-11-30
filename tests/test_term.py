@@ -193,6 +193,20 @@ class MappingTests(unittest.TestCase):
         stream = termapp.row_stream(t, 0)
         self.assertTrue(all(b >= 0x40 for b in _graphics(stream)))
 
+    def test_full_reverse_row_leaves_attributes_plain(self):
+        """A tmux status bar fills its row in reverse video: what is
+        written after it (the status line, ===>) must not inherit it."""
+        t = vt.Terminal(termapp.TROWS, termapp.COLS)
+        t.feed(b"\x1b[%d;1H\x1b[7m" % termapp.TROWS
+               + b"x" * termapp.COLS + b"\x1b[m")
+        r = termapp.TROWS - 1
+        tail = bytes([ds3270.SBA]) + ds3270.enc_addr((r + 1) * termapp.COLS) \
+            + b"\xc1"
+        sb = ds3270.ScreenBuffer().apply(
+            bytes([ds3270.CMD_WRITE, 0xC0]) + termapp.row_stream(t, r) + tail)
+        self.assertEqual(sb.highlight_at(r, 0), termapp.HL_REVERSE)
+        self.assertEqual(sb.highlight_at(r + 1, 0), termapp.HL_DEFAULT)
+
     def test_blank_row_is_short(self):
         t = vt.Terminal(termapp.TROWS, termapp.COLS)
         self.assertLessEqual(len(termapp.row_stream(t, 5)), 12)

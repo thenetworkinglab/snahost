@@ -19,6 +19,13 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   orders, which older emulators reject. SNA sessions are unchanged.
 - **NEWS over TN3270** no longer shows PF13=Live: it is always live there.
 
+### Fixed
+
+- **SSH gateway:** a reverse-video row that filled the screen, such as
+  tmux's status bar, left the status line and `===>` below it in reverse
+  video after a full redraw. Each row now ends with its attributes reset.
+  Seen with OS/2 2.11 and Communications Manager/2 1.11.
+
 ## 2026.11.29-1
 
 The PS/2 can now reach a Unix shell through the mainframe. This release

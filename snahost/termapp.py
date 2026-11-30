@@ -267,9 +267,9 @@ def row_stream(t: vt.Terminal, r: int, ge: bool = False,
         if via_ge:
             out.append(ds3270.GE)
         out.append(b)
+    if cur != (None, 0):       # even for a full row (a tmux status bar):
+        out += bytes([SA, XA_ALL, 0x00])   # what follows starts plain
     if last < cols:
-        if cur != (None, 0):
-            out += bytes([SA, XA_ALL, 0x00])
         if cols - last > 4:
             out += bytes([RA]) + enc_addr((r + 1) * cols) + b"\x40"
         else:
