@@ -190,11 +190,14 @@ c3270 127.0.0.1:2323
 - **Screen size:** from the terminal model. IBM-3278-2 is 24x80, -3 is
   32x80, -4 is 43x80 and -5 is 27x132. An `-E` (extended) model also gets a
   Read Partition Query, for colours and box drawing.
+- **Plain models:** a type without `-E` gets no colour or highlighting
+  orders, and box drawing falls back to `-`, `|` and `+`. Older
+  emulators show a blank screen for orders they don't know.
 - **Logon:** each connection starts at a 3270 USS screen: `LOGON
   APPLID(...)`, and `LOGOFF` disconnects.
 - **Attn:** Telnet Interrupt Process (or Break) is the 3270's Attn key.
 - **No half-duplex:** snahost can write at any time, so NEWS stays live
-  while you type.
+  while you type, and has no PF13=Live key.
 - **The operator console** shows TN3270 connections next to the SNA ones,
   screen mirror included.
 
@@ -209,6 +212,21 @@ Keep it on 127.0.0.1 unless you trust the network.
 
 `-i` and `--tn3270` work together: the PS/2 over SNA and emulators over
 TCP, at the same time.
+
+### Older emulators: IBM TCP/IP 2.0 for OS/2
+
+The `tn3270` and `PMANT` clients in IBM TCP/IP 2.0 for OS/2 were written
+for VM and MVS TCP/IP, which send the channel form of the 3270 commands
+(`05` for Erase/Write) rather than the SNA form (`F5`). They show a blank
+screen for the SNA form. `--tn3270-channel` sends the channel form; x3270
+and most later emulators take either, so it is safe to leave on:
+
+```bash
+sudo python3 -m snahost --tn3270 23 --tn3270-bind en6 --tn3270-channel --news
+```
+
+They announce IBM-3278-2, so the screens are plain (see above). CM and
+PCOMM sessions over 802.2 are not affected by either change.
 
 ## NEWS: weather, markets and headlines
 

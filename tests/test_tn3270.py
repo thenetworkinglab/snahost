@@ -230,6 +230,38 @@ class TnTests(unittest.TestCase):
         c.pump()
         self.assertEqual(got, [b"\x7d\xff\x40"])
 
+    def test_channel_command_codes(self):
+        self.assertEqual(tn3270.channel(b"\xf5\xc3\x11"), b"\x05\xc3\x11")
+        self.assertEqual(tn3270.channel(b"\x7e\xc3"), b"\x0d\xc3")
+        self.assertEqual(tn3270.channel(b""), b"")
+        self.server.close()
+        self.server = tn3270.TnServer(self.host, "127.0.0.1", 0, channel=True)
+        self.addCleanup(self.server.close)
+        c = self.logged_on()
+        self.assertEqual(c.records[-1][:1], b"\x05")    # Erase/Write
+        self.assertIn("LOGON APPLID", self.server.sessions[0].mirror.text())
+        c.enter("LOGON APPLID(SNAHOST)")
+        self.assertEqual(c.records[-1][:1], b"\x05")
+
+    def test_basic_terminal_gets_no_set_attribute(self):
+        sa = bytes([ds3270.SA, 0x42, 0xF4])
+        rec = (b"\xf5\xc3" + bytes([ds3270.SBA]) + ds3270.enc_addr(80) + sa
+               + b"\xc1" + bytes([ds3270.RA]) + ds3270.enc_addr(160)
+               + bytes([ds3270.GE, 0x85, ds3270.SFE, 1, 0x42, 0x28]))
+        self.assertEqual(tn3270.basic(rec), rec.replace(sa, b""))
+        self.assertEqual(tn3270.basic(query.READ_PARTITION_QUERY),
+                         query.READ_PARTITION_QUERY)
+        self.cfg.news = service()
+        c = self.logged_on("IBM-3278-2")
+        c.enter("LOGON APPLID(NEWS)")
+        self.assertIn("HEADLINES", c.screen().text())
+        for r in c.records:
+            self.assertEqual(tn3270.basic(r), r)       # no SA left
+        c2 = self.logged_on("IBM-3278-2-E")
+        c2.record(SAMPLE_QUERY_REPLY)
+        c2.enter("LOGON APPLID(NEWS)")
+        self.assertTrue(any(tn3270.basic(r) != r for r in c2.records))
+
     def test_attn_is_interrupt_process(self):
         c = self.logged_on()
         c.enter("LOGON APPLID(SNAHOST)")
@@ -248,6 +280,8 @@ class TnTests(unittest.TestCase):
         app = self.server.sessions[0].app
         self.assertTrue(app.duplex)
         self.assertNotIn("LIVE:", c.screen().text())     # keys shown instead
+        self.assertIn("PF5=Refresh", c.screen().text())
+        self.assertNotIn("PF13", c.screen().text())      # always live here
         t = [9000.0]
         app.wall = lambda: t[0]
         n = len(c.records)

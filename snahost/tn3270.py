@@ -35,6 +35,12 @@ TTYPE_IS, TTYPE_SEND = 0, 1
 MODELS = {"2": (24, 80), "3": (32, 80), "4": (43, 80), "5": (27, 132)}
 NEGOTIATE_WAIT = 10.0         # seconds to become a 3270 before giving up
 QUERY_WAIT = 3.0
+# The same commands as a channel-attached 3270 takes them.  Older TN3270
+# clients written for VM and MVS TCP/IP, such as IBM TCP/IP 2.0 for OS/2's
+# tn3270 and PMANT, know only these and show a blank screen for the SNA
+# codes; x3270 and most later emulators take either.
+CHANNEL_CODES = {0xF1: 0x01, 0xF5: 0x05, 0x7E: 0x0D, 0x6F: 0x0F,
+                 0xF3: 0x11, 0xF2: 0x02, 0xF6: 0x06, 0x6E: 0x0E}
 NOT_3270 = (b"\r\nsnahost: this is a TN3270 server. Connect with a 3270 "
             b"emulator such as x3270, c3270 or wc3270.\r\n")
 
@@ -47,14 +53,45 @@ def model_size(ttype: str) -> Tuple[Tuple[int, int], bool]:
     return (24, 80), ttype.upper() == "IBM-DYNAMIC"
 
 
+def channel(record: bytes) -> bytes:
+    """A record with its SNA command code swapped for the channel one."""
+    if record and record[0] in CHANNEL_CODES:
+        return bytes([CHANNEL_CODES[record[0]]]) + record[1:]
+    return record
+
+
+def basic(stream: bytes) -> bytes:
+    """A Write or Erase/Write for a terminal without the extended data
+    stream (a TN3270 type with no -E, such as IBM-3278-2): Set Attribute
+    orders, colour and highlighting, are dropped.  Older emulators like
+    IBM TCP/IP 2.0 for OS/2's reject the whole screen otherwise."""
+    if len(stream) < 2 or stream[0] == ds3270.CMD_WSF:
+        return stream
+    out, i, n = bytearray(stream[:2]), 2, len(stream)
+    while i < n:
+        b = stream[i]
+        step = {ds3270.SF: 2, ds3270.SBA: 3, ds3270.EUA: 3, ds3270.RA: 4,
+                ds3270.GE: 2, ds3270.SA: 3}.get(b, 1)
+        if b in (ds3270.SFE, ds3270.MF) and i + 1 < n:
+            step = 2 + 2 * stream[i + 1]
+        if b == ds3270.RA and i + 3 < n and stream[i + 3] == ds3270.GE:
+            step = 5
+        if b != ds3270.SA:
+            out += stream[i:i + step]
+        i += step
+    return bytes(out)
+
+
 def escape(record: bytes) -> bytes:
     """One 3270 record for the wire: 0xFF doubled, then IAC EOR."""
     return record.replace(b"\xff", b"\xff\xff") + bytes([IAC, EOR])
 
 
 class TnServer:
-    def __init__(self, host, bind: str = "127.0.0.1", port: int = 2323):
+    def __init__(self, host, bind: str = "127.0.0.1", port: int = 2323,
+                 channel: bool = False):
         self.host = host
+        self.channel = channel        # send channel command codes
         self.sock = socket.socket(socket.AF_INET6 if ":" in bind
                                   else socket.AF_INET)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -112,6 +149,7 @@ class TnSession:
         self.record = bytearray()
         self.screen_size: Tuple[int, int] = (24, 80)
         self.alt_screen = False
+        self.extended = False         # the type said -E: colour and the rest
         self.caps: Optional[query.Capabilities] = None
         self.applid = ""
         self.logon_data: Optional[str] = None
@@ -160,9 +198,14 @@ class TnSession:
         if self.cfg.show_screens:
             log.info("%s screen out:\n%s", self.name,
                      ds3270.render(stream, *self.screen_size))
-        self._out(escape(stream))
+        self._record(stream)
 
     # -- the socket ---------------------------------------------------------
+    def _record(self, stream: bytes) -> None:
+        if not self.extended:
+            stream = basic(stream)
+        self._out(escape(channel(stream) if self.server.channel else stream))
+
     def _out(self, data: bytes) -> None:
         if self.phase == "CLOSED":
             return
@@ -262,11 +305,12 @@ class TnSession:
         first; then the logon screen."""
         self.deadline = None
         (rows, cols), extended = model_size(self.ttype)
+        self.extended = extended
         self.screen_size, self.alt_screen = (rows, cols), (rows, cols) != (24, 80)
         if extended:
             self.phase = "QUERY"
             self.deadline = self.clock() + QUERY_WAIT
-            self._out(escape(query.READ_PARTITION_QUERY))
+            self._record(query.READ_PARTITION_QUERY)
         else:
             self._uss()
 

@@ -32,6 +32,9 @@ LIVE_MSG = "LIVE: the screen updates by itself. Press Attn to use the keyboard."
 KEYS_DASH = ("PF3=Logoff PF5=Refresh PF7/8=Page PF13=Live  "
              "Story number + ENTER to read")
 KEYS_STORY = "PF3/ENTER=Back  PF7/8=Previous/next story  PF13=Live"
+# TN3270 is always live, so PF13 has nothing to do there
+KEYS_DASH_TN = "PF3=Logoff PF5=Refresh PF7/8=Page  Story number + ENTER to read"
+KEYS_STORY_TN = "PF3/ENTER=Back  PF7/8=Previous/next story"
 
 # SGR colours on the drawing grid; termapp maps them to 3270 colours
 WHITE, GREEN, TURQ, YELLOW, RED, BLUE, PINK = (
@@ -360,6 +363,8 @@ class NewsApp:
             return self.msg
         if self.live and not self.duplex:
             return LIVE_MSG
+        if self.duplex:
+            return KEYS_STORY_TN if self.view is not None else KEYS_DASH_TN
         return KEYS_STORY if self.view is not None else KEYS_DASH
 
     def _send(self, final: bool, full: bool,

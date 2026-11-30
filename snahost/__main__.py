@@ -182,6 +182,10 @@ def main(argv=None) -> int:
                    help="address for --tn3270, or an interface name such as "
                    "en6 for its address (default 127.0.0.1, this Mac only; "
                    "0.0.0.0 lets every network in)")
+    p.add_argument("--tn3270-channel", action="store_true",
+                   help="send channel (non-SNA) 3270 command codes, for "
+                   "older emulators such as IBM TCP/IP 2.0 for OS/2's "
+                   "tn3270 and PMANT that show a blank screen otherwise")
     p.add_argument("--console", nargs="?", type=int, const=3270,
                    metavar="PORT",
                    help="serve the operator console, a live web page of "
@@ -265,7 +269,8 @@ def main(argv=None) -> int:
     if a.tn3270 is not None:
         from .tn3270 import TnServer
         try:
-            tn = TnServer(host, resolve_bind(a.tn3270_bind), a.tn3270)
+            tn = TnServer(host, resolve_bind(a.tn3270_bind), a.tn3270,
+                          channel=a.tn3270_channel)
         except OSError as e:
             print("snahost: TN3270 on %s port %d: %s" % (
                 a.tn3270_bind, a.tn3270, e), file=sys.stderr)

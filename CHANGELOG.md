@@ -3,6 +3,22 @@
 All notable changes to snahost are recorded here. Versions are calendar
 based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
+## Unreleased
+
+### Added
+
+- **`--tn3270-channel`:** sends the channel form of the 3270 commands
+  (`05` for Erase/Write, not `F5`). The tn3270 and PMANT clients in IBM
+  TCP/IP 2.0 for OS/2 need it and showed a blank screen without it.
+  Tested on OS/2 2.11.
+
+### Changed
+
+- **Plain TN3270 models:** a terminal type without `-E`, such as
+  IBM-3278-2, no longer gets Set Attribute (colour and highlighting)
+  orders, which older emulators reject. SNA sessions are unchanged.
+- **NEWS over TN3270** no longer shows PF13=Live: it is always live there.
+
 ## 2026.11.29-1
 
 The PS/2 can now reach a Unix shell through the mainframe. This release
