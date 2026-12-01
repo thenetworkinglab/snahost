@@ -65,7 +65,7 @@ DEFAULTS = {
         "rotation": ["dash", "wire", "clock"],   # screens, in turn
         "dash_secs": 60,           # how long the dashboard stays up
         "clock_secs": 20,          # and the big clock
-        "type_cps": 30,            # wire screen typing speed, characters/s
+        "type_cps": 60,            # wire screen typing speed, characters/s
         "wire_pages": 3,           # at most this many pages of a story
         "page_hold": 6,            # seconds to read each typed page
         "crawl_cps": 6,            # headline crawl speed; 0 = no crawl

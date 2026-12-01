@@ -329,7 +329,7 @@ stops the crawl, and `"saver_minutes": 0` turns the screen saver off.
   "articles": true,
   "display": {"rotation": ["dash", "wire", "clock"],
               "dash_secs": 60, "clock_secs": 20,
-              "type_cps": 30, "wire_pages": 3, "page_hold": 6,
+              "type_cps": 60, "wire_pages": 3, "page_hold": 6,
               "crawl_cps": 6,
               "saver_minutes": 20, "saver_move": 15,
               "frame": 0.25}
