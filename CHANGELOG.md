@@ -12,7 +12,8 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   through a Cisco AS2511-RJ's DLSw+ local switching. snahost needed no
   changes; the router presents the PC as a PU 2.0. The README has the
   router and CM settings, and a cabling fix for a CAB-232FC that gave
-  no receive clock.
+  no receive clock. The full router configuration is in
+  `examples/cisco-2511-sdlc-dlsw.cfg`.
 - **`tools/sdlcprob.bas`:** a QBasic program for DOS that checks an SDLC
   line from a Multiprotocol Adapter/A. It raises DTR and RTS, then
   reports the clocks, received data, CTS and DCD.

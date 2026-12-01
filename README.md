@@ -691,7 +691,9 @@ treats it as it does PCOMM. ACTPU to BIND takes under a second.
 gives the PC a MAC whose last byte is its SDLC address, so
 `4000.3174.00C1` here, which appears on Ethernet as `02:00:8c:2e:00:83`
 (bits reversed per byte). `sdlc partner` is snahost's address in the
-same Token-Ring form CM uses:
+same Token-Ring form CM uses. The parts that matter are below; the
+whole working configuration, with notes, is in
+[`examples/cisco-2511-sdlc-dlsw.cfg`](examples/cisco-2511-sdlc-dlsw.cfg).
 
 ```
 bridge 1 protocol ieee
@@ -706,7 +708,7 @@ interface Serial0
  encapsulation sdlc
  no keepalive
  clockrate 9600
- sdlc role prim-xid-poll
+ sdlc role primary
  sdlc vmac 4000.3174.0000
  sdlc K 4
  sdlc address C1
@@ -855,6 +857,7 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `snahost/newsfeed.py` | NEWS data: weather, quotes and feeds, fetched in the background |
 | `snahost/newsapp.py` | the NEWS 3270 application |
 | `snahost/tn3270.py` | the TN3270 server: Telnet negotiation, records, the USS screen |
+| `examples/cisco-2511-sdlc-dlsw.cfg` | the working Cisco 2511 configuration for SDLC to snahost over DLSw+ |
 | `tools/sdlcprob.bas` | QBasic line probe for the Multiprotocol Adapter/A (clocks, data, modem signals) |
 | `tests/test_loopback.py` | a simulated PS/2 that exercises the whole stack |
 | `tests/test_term.py` | the emulator, the colour mapping, and gateway sessions |

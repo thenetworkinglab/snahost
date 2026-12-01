@@ -1220,7 +1220,7 @@ class ScreenSizeTests(unittest.TestCase):
 
     def test_tn3270_bind_by_interface_name(self):
         from snahost.__main__ import resolve_bind
-        self.assertEqual(resolve_bind("10.100.1.5"), "10.100.1.5")
+        self.assertEqual(resolve_bind("192.0.2.5"), "192.0.2.5")
         self.assertEqual(resolve_bind("0.0.0.0"), "0.0.0.0")
         self.assertEqual(resolve_bind("en6", run=lambda argv: "10.0.0.9\n"),
                          "10.0.0.9")
