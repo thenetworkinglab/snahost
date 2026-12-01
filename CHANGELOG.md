@@ -13,6 +13,9 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   changes; the router presents the PC as a PU 2.0. The README has the
   router and CM settings, and a cabling fix for a CAB-232FC that gave
   no receive clock.
+- **`tools/sdlcprob.bas`:** a QBasic program for DOS that checks an SDLC
+  line from a Multiprotocol Adapter/A. It raises DTR and RTS, then
+  reports the clocks, received data, CTS and DCD.
 
 ## 2026.11.30-1
 

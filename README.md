@@ -759,6 +759,15 @@ the same rate, so one clock can serve both.
   can't reach the partner. Check that snahost is running and that
   `sdlc partner` matches `--cm-address`.
 
+**Checking the line from the PC.** [`tools/sdlcprob.bas`](tools/sdlcprob.bas)
+is a QBasic program for DOS that drives the Multiprotocol Adapter/A
+directly. It raises DTR and RTS, then reports whether the receive clock,
+transmit clock and received data are toggling, and whether CTS and DCD
+are on. That's how the missing receive clock was found, without a
+breakout box. Run it with `QBASIC /RUN SDLCPROB.BAS` while the router's
+port is configured. On a working link every line reads YES, and the
+router shows `DTR=up RTS=up`.
+
 ## What real OS/2 1.3 EE Communications Manager needed
 
 Learned on the first night with a PS/2 Model 70, in this order:
@@ -846,6 +855,7 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `snahost/newsfeed.py` | NEWS data: weather, quotes and feeds, fetched in the background |
 | `snahost/newsapp.py` | the NEWS 3270 application |
 | `snahost/tn3270.py` | the TN3270 server: Telnet negotiation, records, the USS screen |
+| `tools/sdlcprob.bas` | QBasic line probe for the Multiprotocol Adapter/A (clocks, data, modem signals) |
 | `tests/test_loopback.py` | a simulated PS/2 that exercises the whole stack |
 | `tests/test_term.py` | the emulator, the colour mapping, and gateway sessions |
 | `tests/test_console.py` | the console: masking, the screen mirror, published state, the server |
