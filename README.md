@@ -16,6 +16,7 @@ for versions. Tested with:
 | DOS 6.22, Windows for Workgroups 3.11 | IBM Personal Communications 4.0 | SNA over 802.2, and TN3270 (Telnet3270) |
 | OS/2 2.11 | Communications Manager/2 1.11 | SNA over 802.2 |
 | OS/2 2.11 | IBM TCP/IP 2.0 `tn3270` and `PMANT` | TN3270, with `--tn3270-channel` |
+| OS/2 1.3 EE | Communications Manager | SDLC, through a Cisco 2500's DLSw+ ([setup](#sdlc-through-a-cisco-router-dlsw)) |
 
 x3270 and c3270 on the Mac are used for TN3270 too.
 
@@ -668,6 +669,96 @@ session works over TCP/IP with [`--tn3270 23`](#tn3270-the-same-applications-ove
    037, no data compression. PIU size 265, PU ID and Block ID can stay at
    their defaults.
 
+## SDLC through a Cisco router (DLSw+)
+
+A PC with a synchronous adapter can reach snahost over SDLC, with no
+change to snahost. A Cisco router polls the PC as SDLC primary and
+uses DLSw+ local switching to carry the PU onto Ethernet as LLC2:
+
+```
+ PS/2 55SX (OS/2 1.3 EE)        Cisco AS2511-RJ                Mac (snahost)
+ Multiprotocol Adapter/A  ──SDLC──>  Serial0 (DCE)  ──LLC2──>  4000ECA20080
+ SDLC secondary, C1     CAB-232FC    DLSw+ local switching     on Ethernet
+```
+
+Tested with a PS/2 Model 55SX running OS/2 1.3 EE Communications
+Manager, an IBM Multiprotocol Adapter/A, and a Cisco AS2511-RJ on IOS
+12.0(25) IP Plus (`c2500-is-l.120-25.bin`) at 9600 bit/s. The router
+answers for the PC with a format 0 XID (PU 2.0, IDBLK `000`), so snahost
+treats it as it does PCOMM. ACTPU to BIND takes under a second.
+
+**Router.** Serial0 is the DCE end and supplies the clock. `sdlc vmac`
+gives the PC a MAC whose last byte is its SDLC address, so
+`4000.3174.00C1` here, which appears on Ethernet as `02:00:8c:2e:00:83`
+(bits reversed per byte). `sdlc partner` is snahost's address in the
+same Token-Ring form CM uses:
+
+```
+bridge 1 protocol ieee
+dlsw local-peer
+dlsw bridge-group 1
+!
+interface Ethernet0
+ bridge-group 1
+!
+interface Serial0
+ no ip address
+ encapsulation sdlc
+ no keepalive
+ clockrate 9600
+ sdlc role prim-xid-poll
+ sdlc vmac 4000.3174.0000
+ sdlc K 4
+ sdlc address C1
+ sdlc partner 4000.eca2.0080 C1
+ sdlc dlsw C1
+```
+
+IOS 11.2 mainline images don't support the AS2511-RJ (no interfaces
+show up). With only 8 MB of flash, 12.0 IP Plus is a good fit.
+
+**OS/2 1.3 EE.**
+
+1. **Files.** Unpack `SDLCDD.SYS` into `C:\CMLIB` and `ACSSDDLC.DLL`
+   into `C:\CMLIB\DLL` from the CM install disks. `UNPACK` takes a
+   target directory, not a file name.
+2. **CONFIG.SYS.** Add
+   `DEVICE=C:\CMLIB\SDLCDD.SYS S 0 CFG=C:\CMLIB\3270SDLC.CFG`, naming
+   the configuration CM starts with. Without it CM reports ACS0121.
+3. **Adapter number.** EE 1.3 numbers SDLC adapters by their reference
+   disk setting: `SDLC_1` is adapter 0 and `SDLC_2` is adapter 1, even
+   with only one card. (CM/2's documentation says a lone card is always
+   adapter 0; that's not true for EE 1.3.) A Sound Blaster at `388h`
+   conflicts with `SDLC_1`.
+4. **Configuration.** Copy an existing one
+   (`COPY 3270TEST.CFG 3270SDLC.CFG`) and change it under
+   **Advanced → Configuration**:
+   - **SDLC DLC profile** for that adapter: load DLC yes, non-switched,
+     secondary, station address `C1`, NRZI no (on the router too), modem
+     rate full speed, maximum RU 256, send and receive windows 4 (the
+     router's `sdlc K 4`).
+   - **3270 profile:** its link uses SDLC, session A on LU local address
+     `02`.
+   - Turn off or delete any LAN DLC profile for a card that isn't there.
+
+**Cabling.** The CAB-232FC DCE cable and router used here drove the
+transmit clock on DB25 pin 15 but held the receive clock, pin 17, low.
+The adapter then receives nothing, and the router shows `0 packets
+input` with no errors while it polls. A small adapter fixed it: pins 2–8,
+15 and 20 straight through, and the PC-side pin 17 jumpered to pin 15,
+not connected on the cable side. The router runs both directions at
+the same rate, so one clock can serve both.
+
+**Reading `show interface serial0`:**
+
+- **Polling, `0 packets input`, no errors:** nothing arrives. Check the
+  clocks on pins 15 and 17, and `DTR` (pin 20) in the signals line.
+- **`Serial0 is down`, `DTR=down`:** the PC isn't raising DTR, or the
+  cable doesn't carry it.
+- **`state is USBUSY`, many RNRs sent:** the SDLC side is up, but DLSw
+  can't reach the partner. Check that snahost is running and that
+  `sdlc partner` matches `--cm-address`.
+
 ## What real OS/2 1.3 EE Communications Manager needed
 
 Learned on the first night with a PS/2 Model 70, in this order:
@@ -782,8 +873,8 @@ made that day. The current version is in `snahost/__init__.py`, and
 ## Possible next steps
 
 
-- Add the PS/2 Model 55SX as a second PU, with both machines logged on at
-  once.
+- Both PS/2s logged on at once: the Model 70 over Ethernet and the 55SX
+  over SDLC, as two PUs.
 - APPC (LU 6.2): CM is already a type 2.1 node, so peer sessions to a
   host-side transaction program, or between the two PS/2s.
 - Port the host to a SPARCstation (SunOS `/dev/nit`, or Solaris DLPI in

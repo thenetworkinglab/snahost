@@ -3,6 +3,17 @@
 All notable changes to snahost are recorded here. Versions are calendar
 based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
+## Unreleased
+
+### Added
+
+- **SDLC, tested:** OS/2 1.3 EE Communications Manager on a PS/2 Model
+  55SX with an IBM Multiprotocol Adapter/A reaches snahost over SDLC,
+  through a Cisco AS2511-RJ's DLSw+ local switching. snahost needed no
+  changes; the router presents the PC as a PU 2.0. The README has the
+  router and CM settings, and a cabling fix for a CAB-232FC that gave
+  no receive clock.
+
 ## 2026.11.30-1
 
 snahost now works with OS/2 2.11 as well as 1.3. Communications
