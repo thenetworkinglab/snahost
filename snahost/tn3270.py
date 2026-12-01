@@ -188,9 +188,10 @@ class TnSession:
                 **({"3270": self.caps.summary()} if self.caps else {})}
 
     def send_3270(self, stream: bytes, cd: bool = True,
-                  eb: bool = False) -> None:
+                  eb: bool = False, on_done=None) -> None:
         """One 3270 data stream as a record.  cd and eb are SNA's; here
-        the keyboard is unlocked by the WCC alone."""
+        the keyboard is unlocked by the WCC alone.  on_done is called as
+        soon as the record is on its way (TCP paces it)."""
         if self.mirror is not None:
             self.mirror.alt = self.screen_size if self.alt_screen else None
             self.mirror.apply(stream)
@@ -199,6 +200,8 @@ class TnSession:
             log.info("%s screen out:\n%s", self.name,
                      ds3270.render(stream, *self.screen_size))
         self._record(stream)
+        if on_done is not None:
+            on_done(None)
 
     # -- the socket ---------------------------------------------------------
     def _record(self, stream: bytes) -> None:

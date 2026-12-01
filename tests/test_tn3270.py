@@ -286,7 +286,7 @@ class TnTests(unittest.TestCase):
         app.wall = lambda: t[0]
         n = len(c.records)
         t[0] += 1
-        c.pump()
+        c.pump(0.4)                                # a frame is 0.25 s
         live = c.records[n:]
         self.assertTrue(live)                      # the clock, unasked
         wcc = live[-1][1]

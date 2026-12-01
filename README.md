@@ -268,12 +268,35 @@ last data, marked STALE.
 
 The screen starts **LIVE**: snahost keeps the half-duplex direction, so the
 keyboard stays locked, the clock ticks every second and new data appears
-by itself. **Attn** (Esc on OS/2 CM) hands the keyboard over. Then:
+by itself. LIVE mode keeps moving, so a CRT left on it doesn't burn in:
+
+- **The headlines crawl** across the dashboard, under the title.
+- **The screens take turns:** the dashboard, then the **WIRE**, which
+  picks a story and types it out a few characters at a time, up to three
+  pages, then a **big clock** with the date and weather.
+- **The screen saver:** left on LIVE for 20 minutes, the screen goes dark
+  but for a small clock, the weather and one headline, which move every
+  15 seconds. Attn wakes it, back to LIVE.
+
+The WIRE and the story view show the **full story** where they can.
+snahost fetches each story's web page in the background, one every few
+seconds, and keeps the paragraphs that read like the story, leaving out
+menus, captions and adverts. When a page gives nothing usable (a paywall,
+a page built by scripts, a video), the feed's summary is shown instead.
+
+Each live frame sends only the rows that changed and asks the terminal
+for a definite response; the next frame waits for it. So the screen goes
+as fast as the line allows: a crawl step is about 120 bytes, which a
+9600 bit/s SDLC line carries in a tenth of a second.
+
+**Attn** (Esc on OS/2 CM) hands the keyboard over. On the WIRE it opens
+the story being typed. Then:
 
 | Key | Does |
 |---|---|
-| a number, then ENTER | shows that story: title, summary and link |
+| a number, then ENTER | shows that story: title, full text or summary, and link |
 | PF7 / PF8 | previous / next page of headlines (or story) |
+| PF19 / PF20 | previous / next page of a long story |
 | PF5 | fetches everything again now |
 | PF13 | back to LIVE |
 | PF3 | back from a story; from the headlines, logs off |
@@ -293,6 +316,23 @@ home of the IBM mainframe:
   "feeds": [["BBC", "https://feeds.bbci.co.uk/news/world/rss.xml"],
             ["NPR", "https://feeds.npr.org/1001/rss.xml"]],
   "refresh": {"weather": 900, "markets": 300, "news": 600}
+}
+```
+
+LIVE mode's settings go in `"display"`; these are the defaults. A
+`"rotation"` of just `["dash"]` keeps the dashboard up, `"crawl_cps": 0`
+stops the crawl, and `"saver_minutes": 0` turns the screen saver off.
+`"articles": false` (at the top level) fetches no story pages.
+
+```json
+{
+  "articles": true,
+  "display": {"rotation": ["dash", "wire", "clock"],
+              "dash_secs": 60, "clock_secs": 20,
+              "type_cps": 30, "wire_pages": 3, "page_hold": 6,
+              "crawl_cps": 6,
+              "saver_minutes": 20, "saver_move": 15,
+              "frame": 0.25}
 }
 ```
 

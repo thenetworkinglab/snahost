@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -46,11 +47,30 @@ def quote_json(price, closes):
         "indicators": {"quote": [{"close": closes}]}}]}}).encode()
 
 
+PARA = ("The council met on Tuesday evening and agreed, after a long "
+        "debate about the budget, to keep the library open on Sundays. ")
+ARTICLE = ("""<html><head><meta charset="utf-8"><title>T</title>
+<script>var p = "<p>not this</p>";</script></head><body>
+<nav><p>Home | World | Business | Sport and everything else here</p></nav>
+<p>Sign up for our newsletter to get the best stories every morning.</p>
+<article><h1>Headline</h1>
+<figure><figcaption><p>A photograph of the council chamber, taken last week by our staff</p></figcaption></figure>
+""" + "".join("<p>%s Paragraph %d &amp; more.</p>\n" % (PARA * 2, i)
+              for i in range(1, 9)) + """
+<p>Advertisement: buy something you do not need from somebody today</p>
+</article><footer><p>Copyright 2026 The Example Times, all rights reserved.</p></footer>
+</body></html>""").encode()
+
+
 def fake_fetch(fail=()):
     def fetch(url):
         for bad in fail:
             if bad in url:
                 raise OSError("unreachable")
+        if "example.com/1" in url:
+            return ARTICLE
+        if "example.com/2" in url:
+            return b"<html><body><p>Too short.</p></body></html>"
         if "open-meteo" in url:
             return WEATHER
         if "finance.yahoo" in url:
@@ -213,7 +233,8 @@ class ScreenTests(unittest.TestCase):
         rig.advance(0.2)
         self.assertGreater(len(rig.pc.raw_streams), n)
         self.assertEqual(rig.pc.raw_streams[-1][0], ds3270.CMD_WRITE)
-        self.assertLess(len(rig.pc.raw_streams[-1]), 200)
+        # only the clock row and the crawl row: no full redraws
+        self.assertLess(len(rig.pc.raw_streams[-1]), 260)
         # new data redraws without being asked
         app.service.version += 1
         rig.advance(0.2)
@@ -288,6 +309,172 @@ class ScreenTests(unittest.TestCase):
         app.port.caps = type("C", (), {"graphic_escape": True})()
         app._send(final=False, full=True)
         self.assertIn(bytes([ds3270.GE, ds3270.GE_CP310["┌"]]), streams[-1])
+
+
+class ArticleTests(unittest.TestCase):
+    def test_extract_keeps_the_story_and_drops_the_rest(self):
+        text = newsfeed.extract_article(ARTICLE)
+        paras = text.split("\n\n")
+        self.assertEqual(len(paras), 8)
+        self.assertTrue(paras[0].startswith("The council met"))
+        self.assertIn("Paragraph 8 & more.", paras[-1])
+        for junk in ("not this", "Home |", "Sign up", "photograph",
+                     "Advertisement", "Copyright"):
+            self.assertNotIn(junk, text)
+
+    def test_extract_gives_up_on_thin_pages(self):
+        self.assertEqual(newsfeed.extract_article(
+            b"<html><body><p>Too short.</p></body></html>"), "")
+        self.assertEqual(newsfeed.extract_article(b"\xff\xfe<<<"), "")
+
+    def test_the_service_fetches_pages_in_the_background(self):
+        svc = service()
+        stories = svc.news.data
+        self.assertTrue(svc.article_queue)          # queued by the refresh
+        first = next(s for s in stories if s.link.endswith("/1"))
+        self.assertEqual(svc.text_for(first), first.summary)
+        other = next(s for s in stories if s.link.endswith("/2"))
+        svc.want_article(other)                     # wanted: goes first
+        self.assertEqual(svc.article_queue[0], other.link)
+        while svc.fetch_article():
+            pass
+        self.assertTrue(svc.has_article(first))
+        self.assertTrue(svc.text_for(first).startswith("The council met"))
+        self.assertFalse(svc.has_article(other))    # too short: the summary
+        self.assertEqual(svc.text_for(other), other.summary)
+        self.assertFalse(svc.fetch_article())
+
+    def test_articles_off(self):
+        svc = service(articles=False)
+        self.assertEqual(svc.article_queue, [])
+        svc.want_article(svc.news.data[0])
+        self.assertEqual(svc.article_queue, [])
+
+
+def quick(**kw):
+    d = dict(newsfeed.DEFAULTS["display"], dash_secs=2, clock_secs=2,
+             type_cps=200, page_hold=1, saver_minutes=0)
+    d.update(kw)
+    return d
+
+
+class LiveScreenTests(ScreenTests):
+    """LIVE mode's moving parts: the crawl, the rotation, the wire, the
+    screen saver, and the pacing of frames."""
+
+    def live_rig(self, **display):
+        svc = service(display=quick(**display))
+        while svc.fetch_article():
+            pass
+        rig = self.connect(svc)
+        app = self.app(rig)
+        app.rng.seed(1)
+        return rig, app
+
+    def test_the_headlines_crawl(self):
+        rig, app = self.live_rig(dash_secs=60)
+        row1 = rig.pc.screens[-1].split("\n")[1]
+        rig.advance(1.0)
+        later = rig.pc.screens[-1].split("\n")[1]
+        self.assertNotEqual(row1, later)
+        self.assertIn(":", later)                   # SOURCE: title
+        self.assertEqual(rig.pc.violations, [])
+
+    def test_rotation_types_a_story_then_shows_the_clock(self):
+        rig, app = self.live_rig(rotation=["dash", "wire", "clock"])
+        self.assertEqual(app.scene, "dash")
+        seen = []
+        for _ in range(200):
+            rig.advance(0.25)
+            seen.append((app.scene, rig.pc.screens[-1]))
+            if app.scene == "clock":
+                break
+        scenes = [sc for sc, _ in seen]
+        self.assertIn("wire", scenes)
+        self.assertEqual(scenes[-1], "clock")
+        wire = [scr for sc, scr in seen if sc == "wire"]
+        self.assertIn("WIRE:", wire[0])
+        # typed out a little at a time: the text grows
+        lengths = [len(scr.replace(" ", "")) for scr in wire]
+        self.assertLess(lengths[0], max(lengths))
+        clock = seen[-1][1]
+        self.assertIn(time.strftime("%B", time.localtime(app.wall()))
+                      .upper(), clock)              # the date under it
+        self.assertIn("POUGHKEEPSIE NY", clock)     # and the weather
+        self.assertIn("LIVE", rig.pc.screens[-1])
+        self.assertTrue(rig.pc.host_may_send)
+        self.assertEqual(rig.pc.violations, [])
+
+    def test_the_wire_prefers_full_stories(self):
+        rig, app = self.live_rig(rotation=["wire"])
+        app.recent = []
+        app._start_scene("wire", app._now())
+        self.assertTrue(app.wire["story"].link.endswith("/1"))
+        rig.advance(3.0)
+        self.assertIn("The council met", rig.pc.screens[-1])
+
+    def test_attn_on_the_wire_opens_that_story(self):
+        rig, app = self.live_rig(rotation=["wire"])
+        app.recent = []
+        app._start_scene("wire", app._now())
+        n = app.wire["index"] + 1
+        rig.advance(0.5)
+        self.attn(rig)
+        self.assertFalse(rig.pc.host_may_send)
+        self.assertIn("STORY %d OF" % n, rig.pc.screens[-1])
+        self.assertIn("PAGE 1/", rig.pc.screens[-1])
+        rig.pc.press(0xC8)                          # PF20: next page
+        rig.pump()
+        self.assertIn("PAGE 2/", rig.pc.screens[-1])
+        rig.pc.press(0xC7)                          # PF19: back
+        rig.pump()
+        self.assertIn("PAGE 1/", rig.pc.screens[-1])
+        self.assertEqual(rig.pc.violations, [])
+
+    def test_screen_saver_and_waking_it(self):
+        rig, app = self.live_rig(saver_minutes=0.01, saver_move=1)
+        rig.advance(1.0)
+        self.assertEqual(app.scene, "saver")
+        screen = rig.pc.screens[-1]
+        self.assertNotIn(TITLE, screen)
+        self.assertNotIn("===>", screen)
+        self.assertNotIn("LIVE", screen)
+        self.assertIn("POUGHKEEPSIE NY", screen)
+        lit = [i for i, line in enumerate(screen.split("\n")) if line.strip()]
+        moved = False
+        for _ in range(10):
+            rig.advance(1.0)
+            now = [i for i, line in enumerate(rig.pc.screens[-1].split("\n"))
+                   if line.strip()]
+            moved = moved or now != lit
+        self.assertTrue(moved)
+        self.attn(rig)                               # wakes, still LIVE
+        self.assertEqual(app.scene, "dash")
+        rig.advance(0.5)
+        self.assertIn(TITLE, rig.pc.screens[-1])
+        self.assertTrue(rig.pc.host_may_send)
+        self.assertEqual(rig.pc.violations, [])
+
+    def test_frames_wait_for_their_response(self):
+        rig, app = self.live_rig(dash_secs=60)
+        eri = []
+        on_data = rig.pc._on_data
+
+        def spy(data):
+            rh = RH.decode(data[6:9])
+            if not rh.response and rh.cat == sna.CAT_FMD and rh.eci:
+                eri.append(rh.eri)
+            on_data(data)
+        rig.pc.link.on_data = spy
+        rig.advance(1.0)
+        self.assertIn(False, eri)                   # definite response asked
+        self.assertFalse(app.inflight)              # and it came back
+        app.inflight, app.inflight_at = True, app._now()
+        n = len(rig.pc.raw_streams)
+        rig.advance(2.0)
+        self.assertEqual(len(rig.pc.raw_streams), n)   # held back
+        rig.advance(9.0)                            # no response: carry on
+        self.assertGreater(len(rig.pc.raw_streams), n)
 
 
 if __name__ == "__main__":

@@ -487,16 +487,19 @@ class LuSession:
             self.app.on_out_of_turn()
 
     def send_3270(self, stream: bytes, cd: bool = True,
-                  eb: bool = False) -> None:
+                  eb: bool = False, on_done=None) -> None:
         """eb: end the bracket instead of passing the direction (the
-        terminal then begins the next one)."""
+        terminal then begins the next one).  on_done: ask for a definite
+        response and call on_done(response) when it comes, so the sender
+        can wait for the terminal before writing again."""
         if self.pu.host.cfg.show_screens:
             log.info("%s screen out:\n%s", self.name,
                      ds3270.render(stream, *self.screen_size))
         self._mirror(stream)
         daf, oaf, odai = self.lulu
         self.pu.send_chain(daf, oaf, stream, bb=self.need_bb,
-                           cd=cd and not eb, eb=eb, odai=odai)
+                           cd=cd and not eb, eb=eb, odai=odai,
+                           on_rsp=on_done, definite=on_done is not None)
         self.need_bb = eb
         if cd or eb:
             self.direction_ours = False
@@ -697,14 +700,18 @@ class PuSession:
 
     def send_chain(self, daf: int, oaf: int, data: bytes, bb: bool = False,
                    cd: bool = False, odai: bool = False, eb: bool = False,
-                   on_rsp: Optional[Callable[[PIU], None]] = None) -> None:
+                   on_rsp: Optional[Callable[[PIU], None]] = None,
+                   definite: bool = False) -> None:
         """FMD data as an RU chain no element of which exceeds MAX_RU
-        (the BIND's RUSIZES 85 = 8 * 2**5 = 256 bytes)."""
+        (the BIND's RUSIZES 85 = 8 * 2**5 = 256 bytes).  Exception
+        response, or with definite a definite response to the chain's
+        last RU (the BIND's PRIPROT B1 allows either)."""
         pieces = [data[i:i + self.MAX_RU]
                   for i in range(0, len(data), self.MAX_RU)] or [b""]
         for n, ru in enumerate(pieces):
             first, last = n == 0, n == len(pieces) - 1
-            rh = RH(cat=sna.CAT_FMD, dr1=True, eri=True, bci=first, eci=last,
+            rh = RH(cat=sna.CAT_FMD, dr1=True,
+                    eri=not (definite and last), bci=first, eci=last,
                     bbi=bb and first, cdi=cd and last, ebi=eb and last)
             self.send_request(daf, oaf, rh, ru, odai=odai,
                               on_rsp=on_rsp if last else None)

@@ -14,9 +14,27 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   router and CM settings, and a cabling fix for a CAB-232FC that gave
   no receive clock. The full router configuration is in
   `examples/cisco-2511-sdlc-dlsw.cfg`.
+- **NEWS moves, so a CRT doesn't burn in.** In LIVE mode the headlines
+  crawl across the dashboard, and the dashboard takes turns with the
+  WIRE, which types out a story a few characters at a time, and a big
+  clock. After 20 minutes untouched a screen saver takes over: a small
+  clock, the weather and a headline that move every 15 seconds; Attn
+  wakes it. Attn on the WIRE opens that story. All of it is set in
+  `news.json`'s `"display"`.
+- **Full stories in NEWS:** each story's web page is fetched in the
+  background and its paragraphs kept, for the WIRE and the story view
+  (PF19/PF20 page through a long one). Pages with nothing usable fall
+  back to the feed's summary. `"articles": false` turns it off.
 - **`tools/sdlcprob.bas`:** a QBasic program for DOS that checks an SDLC
   line from a Multiprotocol Adapter/A. It raises DTR and RTS, then
   reports the clocks, received data, CTS and DCD.
+
+### Changed
+
+- **NEWS live updates are paced:** each frame sends only the rows that
+  changed and asks for a definite response, and the next waits for it,
+  so a slow SDLC line is never sent more than it can carry. The `===>`
+  prompt is hidden while the keyboard is locked.
 
 ## 2026.11.30-1
 

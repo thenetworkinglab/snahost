@@ -33,6 +33,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import __version__
@@ -55,6 +56,23 @@ DEFAULTS = {
     "refresh": {"weather": 900, "markets": 300, "news": 600},
     "stories": 60,
     "per_feed": 15,
+    # fetch each story's web page for its full text (the wire screen and
+    # the story view), one page every article_gap seconds
+    "articles": True,
+    "article_gap": 3,
+    # what LIVE mode shows (newsapp.NewsApp)
+    "display": {
+        "rotation": ["dash", "wire", "clock"],   # screens, in turn
+        "dash_secs": 60,           # how long the dashboard stays up
+        "clock_secs": 20,          # and the big clock
+        "type_cps": 30,            # wire screen typing speed, characters/s
+        "wire_pages": 3,           # at most this many pages of a story
+        "page_hold": 6,            # seconds to read each typed page
+        "crawl_cps": 6,            # headline crawl speed; 0 = no crawl
+        "saver_minutes": 20,       # LIVE this long untouched: screen saver
+        "saver_move": 15,          # it moves every this many seconds
+        "frame": 0.25,             # seconds between animation frames
+    },
 }
 
 # WMO weather codes (Open-Meteo), in the terse style of the era
@@ -256,6 +274,110 @@ def parse_feed(body: bytes, source: str) -> List[Story]:
     return out
 
 
+# -- article pages -------------------------------------------------------------
+_SKIP_TAGS = {"script", "style", "noscript", "nav", "footer", "header",
+              "aside", "form", "figure", "figcaption", "button", "svg",
+              "template", "select", "iframe"}
+_VOID_TAGS = {"br", "img", "hr", "meta", "link", "input", "source", "wbr",
+              "area", "base", "col", "embed", "param", "track"}
+_BOILER = re.compile(r"(?i)^(advertisement|sign up|subscribe|copyright|"
+                     r"read more|related:|follow us|share this|"
+                     r"this article|we use cookies|image source|"
+                     r"getty images|photograph:)")
+ARTICLE_MAX = 8000
+
+
+class _Paragraphs(HTMLParser):
+    """The text of each <p> on a page, noting which were inside <article>
+    or <main>, and leaving out navigation, scripts, captions and such."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack: List[str] = []
+        self.skip = 0
+        self.main = 0
+        self.cur: Optional[List[str]] = None
+        self.paras: List[Tuple[str, bool]] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _VOID_TAGS:
+            if tag == "br" and self.cur is not None:
+                self.cur.append(" ")
+            return
+        self.stack.append(tag)
+        if tag in _SKIP_TAGS:
+            self.skip += 1
+        elif tag in ("article", "main"):
+            self.main += 1
+        elif tag == "p" and not self.skip:
+            self._end()
+            self.cur = []
+
+    def handle_endtag(self, tag):
+        if tag in _VOID_TAGS or tag not in self.stack:
+            return
+        while self.stack:                     # close anything left open
+            t = self.stack.pop()
+            if t in _SKIP_TAGS:
+                self.skip -= 1
+            elif t in ("article", "main"):
+                self.main -= 1
+            elif t == "p":
+                self._end()
+            if t == tag:
+                break
+
+    def handle_data(self, data):
+        if self.cur is not None and not self.skip:
+            self.cur.append(data)
+
+    def _end(self):
+        if self.cur is not None:
+            self.paras.append(("".join(self.cur), self.main > 0))
+            self.cur = None
+
+    def close(self):
+        super().close()
+        self._end()
+
+
+def page_text(body: bytes) -> str:
+    m = re.search(rb"""charset=["']?([A-Za-z0-9_-]+)""", body[:4096])
+    enc = m.group(1).decode("ascii") if m else "utf-8"
+    try:
+        return body.decode(enc, "replace")
+    except LookupError:
+        return body.decode("utf-8", "replace")
+
+
+def extract_article(body: bytes) -> str:
+    """A story's text from its web page: its paragraphs, plain, separated
+    by blank lines; "" when nothing that reads like a story is found
+    (a script-built page, a paywall, a video)."""
+    p = _Paragraphs()
+    try:
+        p.feed(page_text(body))
+        p.close()
+    except Exception:                                # noqa: BLE001
+        return ""
+
+    def keep(t: str) -> bool:
+        return (len(t) >= 40 and any(c.islower() for c in t)
+                and not _BOILER.match(t))
+    paras = [(clean_text(t), m) for t, m in p.paras]
+    main = [t for t, m in paras if m and keep(t)]
+    chosen = main if sum(map(len, main)) >= 200 else [
+        t for t, _ in paras if keep(t)]
+    out, n = [], 0
+    for t in dict.fromkeys(chosen):                  # drop repeats
+        if n + len(t) > ARTICLE_MAX:
+            break
+        out.append(t)
+        n += len(t) + 2
+    text = "\n\n".join(out)
+    return text if len(text) >= 200 else ""
+
+
 # -- fetching ----------------------------------------------------------------
 def fetch_as_user(url: str) -> bytes:
     """GET url with curl, run as the user who ran sudo (never as root)."""
@@ -320,10 +442,66 @@ class NewsService:
         self.wake = threading.Event()
         self.stopping = False
         self.thread: Optional[threading.Thread] = None
+        # full story text by link ("" = tried, nothing usable); links still
+        # to fetch, the wanted ones first
+        self.articles: Dict[str, str] = {}
+        self.article_queue: List[str] = []
 
     @property
     def place(self) -> str:
         return str(self.cfg["location"].get("name", "")).upper()
+
+    # -- full stories ------------------------------------------------------------
+    def text_for(self, story: Story) -> str:
+        """The story's full text if its page has been fetched, else the
+        feed's summary."""
+        return self.articles.get(story.link) or story.summary
+
+    def has_article(self, story: Story) -> bool:
+        return bool(self.articles.get(story.link))
+
+    def want_article(self, story: Story) -> None:
+        """Fetch this story's page next (it is about to be shown)."""
+        link = story.link
+        if not self.cfg.get("articles") or not link.startswith("http") \
+                or link in self.articles:
+            return
+        with self.lock:
+            if link in self.article_queue:
+                self.article_queue.remove(link)
+            self.article_queue.insert(0, link)
+        self.wake.set()
+
+    def _queue_articles(self, stories: List[Story]) -> None:
+        if not self.cfg.get("articles"):
+            return
+        links = [s.link for s in stories]
+        with self.lock:
+            keep = set(links)
+            for old in [k for k in self.articles if k not in keep]:
+                del self.articles[old]          # gone from the feeds
+            self.article_queue = [k for k in self.article_queue if k in keep]
+            for link in links:
+                if link.startswith("http") and link not in self.articles \
+                        and link not in self.article_queue:
+                    self.article_queue.append(link)
+
+    def fetch_article(self) -> bool:
+        """Fetch the next queued story page; False when none is queued."""
+        with self.lock:
+            if not self.article_queue:
+                return False
+            link = self.article_queue.pop(0)
+        try:
+            text = extract_article(self.fetch(link))
+        except Exception as e:                       # noqa: BLE001
+            log.info("news: article %s: %s", link[:80],
+                     str(e).splitlines()[0][:80] if str(e) else e)
+            text = ""
+        with self.lock:
+            self.articles[link] = text
+            self.version += 1
+        return True
 
     # -- one round of each kind ------------------------------------------------
     def refresh(self, kind: str) -> None:
@@ -340,6 +518,8 @@ class NewsService:
             sec = getattr(self, kind)
             sec.data, sec.at, sec.error = data, self.clock(), ""
             self.version += 1
+        if kind == "news":
+            self._queue_articles(data)
 
     def _get_weather(self) -> Weather:
         loc = self.cfg["location"]
@@ -403,6 +583,10 @@ class NewsService:
                     self.refresh(kind)
                     self.due[kind] = self.clock() + float(
                         self.cfg["refresh"].get(kind, 600))
+            if self.stopping:
+                return
             wait = max(1.0, min(self.due.values()) - self.clock())
+            if self.fetch_article():
+                wait = min(wait, float(self.cfg.get("article_gap", 3)))
             self.wake.wait(min(wait, 60))
             self.wake.clear()
