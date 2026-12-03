@@ -31,6 +31,11 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 - **`tools/sdlcprob.bas`:** a QBasic program for DOS that checks an SDLC
   line from a Multiprotocol Adapter/A. It raises DTR and RTS, then
   reports the clocks, received data, CTS and DCD.
+- **NEWS on wide screens:** at 120 columns or more a third panel takes
+  turns between WORLD CLOCKS (the weather's place and the `"clocks"`
+  cities, day or night by colour, with today's sunrise, sunset and
+  daylight) and NETWORK (PUs, LUs in session, TN3270 connections, and
+  frame and PIU counts).
 
 ### Changed
 
@@ -38,9 +43,6 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   changed and asks for a definite response, and the next waits for it,
   so a slow SDLC line is never sent more than it can carry. The `===>`
   prompt is hidden while the keyboard is locked.
-- **NEWS markets on wide screens:** three months of daily closes are
-  fetched, so the trend line fills the MARKETS box on a 27x132 screen
-  instead of stopping after a month. 80-column screens are unchanged.
 
 ## 2026.11.30-1
 

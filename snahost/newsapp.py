@@ -29,7 +29,9 @@ import logging
 import random
 import textwrap
 import time
+from datetime import datetime
 from typing import Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from . import ds3270, termapp, vt
 from .ds3270 import A_HIGH, A_PROT, IC, RA, SBA, SF, enc_addr, enc_attr
@@ -50,6 +52,9 @@ KEYS_STORY_TN = "PF3/ENTER=Back  PF7/8=Prev/next story  PF19/20=Page"
 WHITE, GREEN, TURQ, YELLOW, RED, BLUE, PINK = (
     "1;37", "32", "36", "33", "31", "34", "35")
 WEATHER_W = 34                       # the weather panel's width
+MARKETS_W = 46                       # and the markets', on a wide screen
+WIDE = 120          # this many columns or more: a third panel, which shows
+SIDES = ("clocks", "network")        # these in turn
 SCENES = ("dash", "wire", "clock")
 RSP_TIMEOUT = 10.0                   # give up waiting for a frame's response
 
@@ -563,6 +568,8 @@ class NewsApp:
             self._draw_crawl(cv, now)
             self._draw_weather(cv)
             self._draw_markets(cv)
+            if self.cols >= WIDE:
+                self._draw_side(cv, now)
             self._draw_news(cv)
         return cv
 
@@ -592,9 +599,153 @@ class NewsApp:
             cv.put(r, 8, "%3d/%-3d" % (round(hi), round(lo)), YELLOW)
             cv.put(r, 15, WMO.get(code, "?")[:WEATHER_W - 17], GREEN)
 
+    def _markets_w(self) -> int:
+        return MARKETS_W if self.cols >= WIDE else self.cols - WEATHER_W
+
+    # -- the third panel, on a wide screen ----------------------------------------
+    def _side(self, now: float) -> str:
+        secs = max(1.0, float(self.opt("side_secs")))
+        return SIDES[int(now // secs) % len(SIDES)]
+
+    def _draw_side(self, cv: Canvas, now: float) -> None:
+        c0 = WEATHER_W + MARKETS_W
+        w, h = self.cols - c0, self._panel_h()
+        if self._side(now) == "clocks":
+            self._draw_clocks(cv, c0, w, h)
+        else:
+            self._draw_network(cv, c0, w, h)
+
+    def _clock_list(self) -> List[Tuple[str, str]]:
+        """(name, zone): the weather's place first, then the configured
+        cities."""
+        out = []
+        wx = self.service.weather.data
+        if wx is not None and wx.tz:
+            out.append((self.service.place, wx.tz))
+        for item in self.service.cfg.get("clocks") or []:
+            try:
+                name, zone = item
+                out.append((str(name).upper(), str(zone)))
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    @staticmethod
+    def _zone(zone: str):
+        try:
+            return ZoneInfo(zone)
+        except Exception:                            # noqa: BLE001
+            return None
+
+    def _draw_clocks(self, cv: Canvas, c0: int, w: int, h: int) -> None:
+        cv.box(2, c0, h, w, "WORLD CLOCKS")
+        inner = h - 2
+        col_w = (w - 4) // 2
+        name_w = col_w - 11                   # "NAME  HH:MM DDD" and a gap
+        slots = max(0, inner - 2) * 2         # leave a gap and the sun line
+        wall = self.wall()
+        shown = 0
+        for name, zone in self._clock_list():
+            if shown >= slots:
+                break
+            tz = self._zone(zone)
+            if tz is None:
+                continue
+            t = datetime.fromtimestamp(wall, tz)
+            if len(name) > name_w:
+                cut = name.rfind(" ", 0, name_w + 1)
+                name = name[:cut if cut > 0 else name_w]
+            r = 3 + shown // 2
+            c = c0 + 2 + (shown % 2) * (col_w + 1)
+            day = 6 <= t.hour < 18
+            cv.put(r, c, name, WHITE)
+            cv.put(r, c + name_w + 1, t.strftime("%H:%M"),
+                   YELLOW if day else BLUE)
+            cv.put(r, c + name_w + 7, t.strftime("%a").upper(), TURQ)
+            shown += 1
+        wx = self.service.weather.data
+        if wx is not None and wx.sun:
+            rise, sets = wx.sun
+            try:
+                mins = ((int(sets[:2]) * 60 + int(sets[3:]))
+                        - (int(rise[:2]) * 60 + int(rise[3:])))
+            except ValueError:
+                mins = -1
+            r = 2 + inner
+            cv.put(r, c0 + 2, "SUNRISE", WHITE)
+            cv.put(r, c0 + 10, rise, YELLOW)
+            cv.put(r, c0 + 17, "SUNSET", WHITE)
+            cv.put(r, c0 + 24, sets, YELLOW)
+            if mins > 0:
+                cv.put(r, c0 + 31, "DAYLIGHT", WHITE)
+                cv.put(r, c0 + 40, "%d:%02d" % divmod(mins, 60), YELLOW)
+        elif shown == 0:
+            cv.put(3, c0 + 2, "LOADING...", YELLOW)
+
+    def _host(self):
+        """The Host this terminal is on: a TN3270 connection has it, an
+        SNA LU's is its PU's."""
+        return (getattr(self.port, "host", None)
+                or getattr(getattr(self.port, "pu", None), "host", None))
+
+    def _network_lines(self) -> List[List[Tuple[int, str, str]]]:
+        """One list of (column, text, colour) per line: each PU and its
+        LUs in session, then the TN3270 connections."""
+        host = self._host()
+        if host is None:
+            return []
+        lines = []
+        for pu in list(host.pus.values()):
+            xid = getattr(pu, "peer_xid", b"") or b""
+            kind = ("T2.1" if xid and xid[0] >> 4 == 3
+                    else "PU 2.0" if xid[:1] == b"\x02" else "")
+            up = pu.state == "ACTIVE"
+            lines.append([(0, pu.name, WHITE),
+                          (13, pu.state, GREEN if up else YELLOW),
+                          (24, kind, TURQ)])
+            for lu in list(pu.lus.values()):
+                if lu.state != "DATA":
+                    continue
+                lines.append([(2, lu.name, WHITE), (13, lu.applid, TURQ),
+                              (24, "%dx%d" % lu.screen_size, GREEN)])
+        tn = getattr(host, "tn", None)
+        sessions = list(getattr(tn, "sessions", None) or [])
+        if tn is not None:
+            lines.append([(0, "TN3270", WHITE),
+                          (13, "PORT %d" % tn.port, GREEN),
+                          (24, "%d SESSION%s" % (len(sessions),
+                                                 "" if len(sessions) == 1
+                                                 else "S"), TURQ)])
+            for s in sessions:
+                lines.append([(2, s.name, WHITE),
+                              (13, s.applid or "USS", TURQ),
+                              (24, "%dx%d" % s.screen_size, GREEN)])
+        return lines
+
+    def _draw_network(self, cv: Canvas, c0: int, w: int, h: int) -> None:
+        cv.box(2, c0, h, w, "NETWORK")
+        host = self._host()
+        inner = h - 2
+        lines = self._network_lines()
+        room = inner - 1                       # the last row: the counters
+        if not lines:
+            lines = [[(0, "NO LINKS YET", YELLOW)]]
+        if len(lines) > room:
+            more = len(lines) - (room - 1)
+            lines = lines[:room - 1] + [[(2, "+%d MORE" % more, YELLOW)]]
+        for i, line in enumerate(lines):
+            for col, text, sgr in line:
+                cv.put(3 + i, c0 + 2 + col, str(text)[:w - 4 - col], sgr)
+        if host is not None and (host.frames_in or host.frames_out):
+            cv.put(2 + inner, c0 + 2,
+                   ("FRAMES IN %s OUT %s  PIUS IN %s OUT %s" % tuple(
+                       "{:,}".format(n) for n in (
+                           host.frames_in, host.frames_out,
+                           host.pius_in, host.pius_out)))[:w - 4], BLUE)
+
     def _draw_markets(self, cv: Canvas) -> None:
         sec, h = self.service.markets, self._panel_h()
-        c0, w = WEATHER_W, self.cols - WEATHER_W
+        c0, w = WEATHER_W, self._markets_w()
         cv.box(2, c0, h, w, "MARKETS (DELAYED)", self._stale(sec),
                right_sgr=RED)
         quotes: List[Quote] = sec.data or []

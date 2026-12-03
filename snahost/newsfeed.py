@@ -60,6 +60,14 @@ DEFAULTS = {
               ["HN", "https://hnrss.org/frontpage"]],
     "refresh": {"weather": 900, "markets": 300, "news": 600},
     "stories": 60,
+    # world clocks on a wide screen, after the weather's own place
+    "clocks": [["LONDON", "Europe/London"],
+               ["NEW YORK", "America/New_York"],
+               ["LOS ANGELES", "America/Los_Angeles"],
+               ["TOKYO", "Asia/Tokyo"],
+               ["SYDNEY", "Australia/Sydney"],
+               ["HONG KONG", "Asia/Hong_Kong"],
+               ["DUBAI", "Asia/Dubai"]],
     "per_feed": 15,
     # fetch each story's web page for its full text (the wire screen and
     # the story view), one page every article_gap seconds
@@ -71,6 +79,7 @@ DEFAULTS = {
         "dash_secs": 60,           # how long the dashboard stays up
         "clock_secs": 20,          # and the big clock
         "type_cps": 60,            # wire screen typing speed, characters/s
+        "side_secs": 20,           # wide screens: clocks, network, in turn
         "wire_pages": 3,           # at most this many pages of a story
         "page_hold": 6,            # seconds to read each typed page
         "crawl_cps": 6,            # headline crawl speed; 0 = no crawl
@@ -136,6 +145,8 @@ class Weather:
     code: Optional[int] = None
     wind: Optional[float] = None
     days: List[Tuple[str, int, float, float]] = field(default_factory=list)
+    tz: str = ""                         # the place's time zone (IANA)
+    sun: Optional[Tuple[str, str]] = None    # today's sunrise, sunset: HH:MM
 
     @property
     def sky(self) -> str:
@@ -179,7 +190,8 @@ class Section:
 def weather_url(loc: dict) -> str:
     q = {"latitude": loc["lat"], "longitude": loc["lon"],
          "current": "temperature_2m,weather_code,wind_speed_10m",
-         "daily": "weather_code,temperature_2m_max,temperature_2m_min",
+         "daily": "weather_code,temperature_2m_max,temperature_2m_min,"
+                  "sunrise,sunset",
          "timezone": "auto", "forecast_days": 4}
     return "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(q)
 
@@ -188,7 +200,11 @@ def parse_weather(body: bytes, place: str) -> Weather:
     d = json.loads(body)
     cur, day = d.get("current", {}), d.get("daily", {})
     w = Weather(place=place, temp=cur.get("temperature_2m"),
-                code=cur.get("weather_code"), wind=cur.get("wind_speed_10m"))
+                code=cur.get("weather_code"), wind=cur.get("wind_speed_10m"),
+                tz=str(d.get("timezone") or ""))
+    rise, sets = day.get("sunrise") or [None], day.get("sunset") or [None]
+    if rise[0] and sets[0]:          # local times, "2026-12-02T07:51"
+        w.sun = (str(rise[0])[-5:], str(sets[0])[-5:])
     for date, code, hi, lo in zip(day.get("time", []),
                                   day.get("weather_code", []),
                                   day.get("temperature_2m_max", []),
@@ -202,7 +218,7 @@ def parse_weather(body: bytes, place: str) -> Weather:
 
 def quote_url(symbol: str) -> str:
     return ("https://query1.finance.yahoo.com/v8/finance/chart/%s"
-            "?range=3mo&interval=1d" % urllib.parse.quote(symbol))
+            "?range=1mo&interval=1d" % urllib.parse.quote(symbol))
 
 
 def parse_quote(body: bytes, symbol: str, names: Dict[str, str]) -> Quote:

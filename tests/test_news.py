@@ -38,7 +38,10 @@ WEATHER = json.dumps({
     "daily": {"time": ["2026-11-28", "2026-11-29", "2026-11-30"],
               "weather_code": [61, 3, 0],
               "temperature_2m_max": [10.1, 9.0, 8.2],
-              "temperature_2m_min": [6.3, 5.0, 2.1]}}).encode()
+              "temperature_2m_min": [6.3, 5.0, 2.1],
+              "sunrise": ["2026-11-28T07:39", "2026-11-29T07:40", ""],
+              "sunset": ["2026-11-28T16:20", "2026-11-29T16:19", ""]},
+    "timezone": "Europe/London"}).encode()
 
 
 def quote_json(price, closes):
@@ -117,6 +120,7 @@ class ParseTests(unittest.TestCase):
     def test_weather_and_quote(self):
         w = newsfeed.parse_weather(WEATHER, "SOMEWHERE")
         self.assertEqual((w.temp, w.sky, len(w.days)), (9.6, "LIGHT RAIN", 3))
+        self.assertEqual((w.tz, w.sun), ("Europe/London", ("07:39", "16:20")))
         q = newsfeed.parse_quote(quote_json(248.08, [240, None, 243.47, 248.08]),
                                  "IBM", {})
         self.assertEqual(q.closes, [240, 243.47, 248.08])
@@ -398,6 +402,64 @@ class ArticleTests(unittest.TestCase):
         self.assertEqual(svc.article_queue, [])
         svc.want_article(svc.news.data[0])
         self.assertEqual(svc.article_queue, [])
+
+
+class WideScreenTests(unittest.TestCase):
+    """27x132: a third panel beside the weather and markets, taking turns
+    between world clocks and the network."""
+
+    def draw(self, now, host=None, cols=132, **display):
+        from types import SimpleNamespace as NS
+        svc = service(display=quick(**display))
+        port = NS(name="TN1", host=host, clock=lambda: now,
+                  screen_size=(27, cols), alt_screen=True, caps=None)
+        # Sunday 2026-11-29 12:30 UTC
+        app = NewsApp("NEWS", port, svc, wall=lambda: 1795955400.0)
+        app._layout(27, cols, True)
+        app.live = False                     # the dashboard
+        return app._draw().vt.text().split("\n")
+
+    def fake_host(self):
+        from types import SimpleNamespace as NS
+        lu = NS(name="LU02", state="DATA", applid="NEWS",
+                screen_size=(32, 80))
+        idle = NS(name="LU03", state="ACTIVE", applid="", screen_size=(24, 80))
+        pu = NS(name="PU@00:00:01", state="ACTIVE", peer_xid=b"\x02\x00",
+                lus={2: lu, 3: idle})
+        tn = NS(port=2323, sessions=[NS(name="TN1", applid="NEWS",
+                                        screen_size=(27, 132))])
+        return NS(pus={1: pu}, tn=tn, frames_in=1204, frames_out=3377,
+                  pius_in=88, pius_out=91)
+
+    def test_world_clocks_and_sunrise(self):
+        rows = self.draw(5.0, side_secs=20)
+        top = "\n".join(rows[2:11])
+        self.assertIn("WORLD CLOCKS", top)
+        self.assertIn("POUGHKEEPSIE", top)     # the weather's place first
+        self.assertRegex(top, r"POUGHKEEPSIE +12:30 SUN")   # its zone: London
+        self.assertRegex(top, r"TOKYO +21:30 SUN")
+        self.assertRegex(top, r"LOS ANGELES +04:30 SUN")
+        self.assertIn("SUNRISE 07:39  SUNSET 16:20  DAYLIGHT 8:41", top)
+        self.assertIn("MARKETS", top)
+        self.assertNotIn("NETWORK", top)
+
+    def test_network_takes_its_turn(self):
+        rows = self.draw(25.0, host=self.fake_host(), side_secs=20)
+        top = "\n".join(rows[2:11])
+        self.assertIn("NETWORK", top)
+        self.assertNotIn("WORLD CLOCKS", top)
+        self.assertRegex(top, r"PU@00:00:01 +ACTIVE +PU 2.0")
+        self.assertRegex(top, r"LU02 +NEWS +32x80")
+        self.assertNotIn("LU03", top)           # not in session
+        self.assertRegex(top, r"TN3270 +PORT 2323 +1 SESSION ")
+        self.assertRegex(top, r"TN1 +NEWS +27x132")
+        self.assertIn("FRAMES IN 1,204 OUT 3,377  PIUS IN 88 OUT 91", top)
+
+    def test_eighty_columns_have_no_third_panel(self):
+        rows = self.draw(5.0, cols=80)
+        top = "\n".join(rows[2:11])
+        self.assertNotIn("WORLD CLOCKS", top)
+        self.assertTrue(all(len(r.rstrip()) <= 80 for r in rows))
 
 
 def quick(**kw):

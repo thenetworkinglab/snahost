@@ -259,6 +259,14 @@ sudo python3 -m snahost -i en6 --cm-address 4000ECA20080 --uss --news
   crowd out the rest. (Reuters has had no public feed since 2020; The
   Globe and Mail's are at
   `https://www.theglobeandmail.com/arc/outboundfeeds/rss/category/<section>/`.)
+- **On a wide screen** (120 columns or more, such as 27x132), a third
+  panel takes turns every 20 seconds (`"side_secs"`) between
+  **WORLD CLOCKS** and **NETWORK**. WORLD CLOCKS shows the weather's own
+  place first (in its own time zone), then the `"clocks"` cities, with
+  times in yellow by day and blue by night, and today's sunrise, sunset
+  and daylight there. NETWORK shows each PU and the LUs in session (with
+  their application and screen size), the TN3270 port and its
+  connections, and the frame and PIU counts.
 
 None of the sources needs an API key. A background thread fetches each one
 on its own schedule (weather every 15 minutes, markets every 5, news every
@@ -315,7 +323,8 @@ home of the IBM mainframe:
   "names": {"^GSPTSE": "TSX"},
   "feeds": [["BBC", "https://feeds.bbci.co.uk/news/world/rss.xml"],
             ["NPR", "https://feeds.npr.org/1001/rss.xml"]],
-  "refresh": {"weather": 900, "markets": 300, "news": 600}
+  "refresh": {"weather": 900, "markets": 300, "news": 600},
+  "clocks": [["LONDON", "Europe/London"], ["TOKYO", "Asia/Tokyo"]]
 }
 ```
 
@@ -333,7 +342,7 @@ keep the feed's summary.
   "display": {"rotation": ["dash", "wire", "clock"],
               "dash_secs": 60, "clock_secs": 20,
               "type_cps": 60, "wire_pages": 3, "page_hold": 6,
-              "crawl_cps": 6,
+              "crawl_cps": 6, "side_secs": 20,
               "saver_minutes": 20, "saver_move": 15,
               "frame": 0.25}
 }
