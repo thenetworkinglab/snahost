@@ -259,6 +259,22 @@ sudo python3 -m snahost -i en6 --cm-address 4000ECA20080 --uss --news
   crowd out the rest. (Reuters has had no public feed since 2020; The
   Globe and Mail's are at
   `https://www.theglobeandmail.com/arc/outboundfeeds/rss/category/<section>/`.)
+  Other English-language world news feeds that work (checked December
+  2026; The Asahi Shimbun and Kyodo have no English feed):
+
+  | Name | Feed |
+  |---|---|
+  | Al Jazeera | `https://www.aljazeera.com/xml/rss/all.xml` |
+  | The Japan Times | `https://www.japantimes.co.jp/feed/` |
+  | The Mainichi | `https://mainichi.jp/rss/etc/english_latest.rss` |
+  | Nikkei Asia | `https://asia.nikkei.com/rss/feed/nar` |
+  | South China Morning Post | `https://www.scmp.com/rss/91/feed` |
+  | CNA (Singapore) | `https://www.channelnewsasia.com/rssfeeds/8395986` |
+  | Times of India | `https://timesofindia.indiatimes.com/rssfeedstopstories.cms` |
+  | ABC News (Australia) | `https://www.abc.net.au/news/feed/51120/rss.xml` |
+  | DW | `https://rss.dw.com/rdf/rss-en-all` |
+  | France 24 | `https://www.france24.com/en/rss` |
+
 - **On a wide screen** (120 columns or more, such as 27x132), a third
   panel takes turns every 20 seconds (`"side_secs"`) between
   **WORLD CLOCKS** and **NETWORK**. WORLD CLOCKS shows the weather's own
