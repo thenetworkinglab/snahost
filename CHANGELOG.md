@@ -38,6 +38,9 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   changed and asks for a definite response, and the next waits for it,
   so a slow SDLC line is never sent more than it can carry. The `===>`
   prompt is hidden while the keyboard is locked.
+- **NEWS markets on wide screens:** three months of daily closes are
+  fetched, so the trend line fills the MARKETS box on a 27x132 screen
+  instead of stopping after a month. 80-column screens are unchanged.
 
 ## 2026.11.30-1
 

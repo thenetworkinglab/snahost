@@ -610,7 +610,7 @@ class NewsApp:
             cv.right(r, c + 19, money(q.price), TURQ)
             cv.right(r, c + 28, "%+.2f" % q.change, colour)
             cv.right(r, c + 36, "%+.2f%%" % q.pct, colour)
-            cv.put(r, c + 38, spark(q.closes, max(0, w - 41)), colour)
+            cv.put(r, c + 38, spark(q.closes, max(0, w - 42)), colour)
 
     def _draw_news(self, cv: Canvas) -> None:
         sec = self.service.news

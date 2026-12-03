@@ -202,7 +202,7 @@ def parse_weather(body: bytes, place: str) -> Weather:
 
 def quote_url(symbol: str) -> str:
     return ("https://query1.finance.yahoo.com/v8/finance/chart/%s"
-            "?range=1mo&interval=1d" % urllib.parse.quote(symbol))
+            "?range=3mo&interval=1d" % urllib.parse.quote(symbol))
 
 
 def parse_quote(body: bytes, symbol: str, names: Dict[str, str]) -> Quote:
