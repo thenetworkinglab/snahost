@@ -322,7 +322,10 @@ home of the IBM mainframe:
 LIVE mode's settings go in `"display"`; these are the defaults. A
 `"rotation"` of just `["dash"]` keeps the dashboard up, `"crawl_cps": 0`
 stops the crawl, and `"saver_minutes": 0` turns the screen saver off.
-`"articles": false` (at the top level) fetches no story pages.
+`"articles": false` (at the top level) fetches no story pages. A site
+that turns its pages away is left alone for the rest of the run after
+one 403 (as paywalled papers send) or three 401s in a row; its stories
+keep the feed's summary.
 
 ```json
 {

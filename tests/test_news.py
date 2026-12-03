@@ -344,6 +344,55 @@ class ArticleTests(unittest.TestCase):
         self.assertEqual(svc.text_for(other), other.summary)
         self.assertFalse(svc.fetch_article())
 
+    def test_a_site_that_refuses_pages_gives_headlines_only(self):
+        svc = service()
+        svc.article_queue.sort(key=lambda k: "example.com" not in k)
+        def fetch(url):
+            calls.append(url)
+            raise OSError("curl: (56) The requested URL returned error: 403")
+        calls, svc.fetch = [], fetch
+        with self.assertLogs("snahost", "INFO") as logs:
+            self.assertTrue(svc.fetch_article())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("example.com refuses", logs.output[0])
+        def theirs(queue):
+            return [k for k in queue if newsfeed.site(k) == "example.com"]
+        self.assertEqual(theirs(svc.article_queue), [])  # the rest dropped
+        self.assertTrue(svc.article_queue)          # other sites still asked
+        story = next(s for s in svc.news.data if "example.com" in s.link)
+        svc.want_article(story)                     # not asked again
+        svc._queue_articles(svc.news.data)
+        self.assertEqual(theirs(svc.article_queue), [])
+        self.assertEqual(svc.text_for(story), story.summary)
+
+    def test_a_401_is_given_more_tries(self):
+        svc = service()
+        svc.article_queue.sort(key=lambda k: "example.com" not in k)
+        svc.article_queue[2:2] = ["https://example.com/%d" % n
+                                  for n in range(3, 7)]
+        errors = ["401", "401", None, "401", "401", "401"]
+        def fetch(url):
+            calls.append(url)
+            code = errors.pop(0)
+            if code is None:
+                return ARTICLE
+            raise OSError("curl: (22) The requested URL returned error: "
+                          + code)
+        calls, svc.fetch = [], fetch
+        with self.assertLogs("snahost", "INFO") as logs:
+            for _ in range(5):
+                svc.fetch_article()
+        # two 401s, a page (the count starts again), two more: still asked
+        self.assertEqual(len(calls), 5)
+        self.assertNotIn("example.com", svc.refused)
+        self.assertFalse(any("refuses" in m for m in logs.output))
+        self.assertTrue(svc.articles[calls[2]])
+        with self.assertLogs("snahost", "INFO") as logs:
+            svc.fetch_article()                     # the third in a row
+        self.assertIn("example.com", svc.refused)
+        self.assertIn("(401)", logs.output[-1])
+
     def test_articles_off(self):
         svc = service(articles=False)
         self.assertEqual(svc.article_queue, [])

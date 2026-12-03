@@ -24,7 +24,10 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 - **Full stories in NEWS:** each story's web page is fetched in the
   background and its paragraphs kept, for the WIRE and the story view
   (PF19/PF20 page through a long one). Pages with nothing usable fall
-  back to the feed's summary. `"articles": false` turns it off.
+  back to the feed's summary. A site that answers 403 (a paywall or bot
+  wall), or 401 three times in a row, is then left alone, with one log
+  line; its headlines and summaries still show. `"articles": false` turns
+  page fetching off.
 - **`tools/sdlcprob.bas`:** a QBasic program for DOS that checks an SDLC
   line from a Multiprotocol Adapter/A. It raises DTR and RTS, then
   reports the clocks, received data, CTS and DCD.

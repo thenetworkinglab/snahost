@@ -34,7 +34,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from . import __version__
 
@@ -42,6 +42,11 @@ log = logging.getLogger("snahost")
 
 USER_AGENT = "snahost-news/" + __version__
 MAX_BYTES = 2_000_000
+# curl --fail's message when a site turns the request away. 403 is a
+# paywall or bot wall and means it, so the site is left alone at once;
+# 401 can be a passing fault, so only after this many in a row
+REFUSED = re.compile(r"returned error: (401|403)\b")
+TRIES_401 = 3
 
 DEFAULTS = {
     # IBM's mainframe home; set your own in ~/.config/snahost/news.json
@@ -379,6 +384,14 @@ def extract_article(body: bytes) -> str:
 
 
 # -- fetching ----------------------------------------------------------------
+def site(link: str) -> str:
+    """The host a link points at, lower case."""
+    try:
+        return (urllib.parse.urlsplit(link).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
 def fetch_as_user(url: str) -> bytes:
     """GET url with curl, run as the user who ran sudo (never as root)."""
     from .ptyproc import become, target_user, user_env
@@ -446,6 +459,9 @@ class NewsService:
         # to fetch, the wanted ones first
         self.articles: Dict[str, str] = {}
         self.article_queue: List[str] = []
+        # sites that turned a story page away: headlines only from them
+        self.refused: Set[str] = set()
+        self.denied: Dict[str, int] = {}     # 401s in a row, by site
 
     @property
     def place(self) -> str:
@@ -460,11 +476,14 @@ class NewsService:
     def has_article(self, story: Story) -> bool:
         return bool(self.articles.get(story.link))
 
+    def _wanted(self, link: str) -> bool:
+        return (link.startswith("http") and link not in self.articles
+                and site(link) not in self.refused)
+
     def want_article(self, story: Story) -> None:
         """Fetch this story's page next (it is about to be shown)."""
         link = story.link
-        if not self.cfg.get("articles") or not link.startswith("http") \
-                or link in self.articles:
+        if not self.cfg.get("articles") or not self._wanted(link):
             return
         with self.lock:
             if link in self.article_queue:
@@ -482,8 +501,7 @@ class NewsService:
                 del self.articles[old]          # gone from the feeds
             self.article_queue = [k for k in self.article_queue if k in keep]
             for link in links:
-                if link.startswith("http") and link not in self.articles \
-                        and link not in self.article_queue:
+                if self._wanted(link) and link not in self.article_queue:
                     self.article_queue.append(link)
 
     def fetch_article(self) -> bool:
@@ -492,16 +510,37 @@ class NewsService:
             if not self.article_queue:
                 return False
             link = self.article_queue.pop(0)
+        host = site(link)
         try:
             text = extract_article(self.fetch(link))
+            self.denied.pop(host, None)
         except Exception as e:                       # noqa: BLE001
-            log.info("news: article %s: %s", link[:80],
-                     str(e).splitlines()[0][:80] if str(e) else e)
+            msg = str(e).splitlines()[0][:80] if str(e) else repr(e)
+            refused = REFUSED.search(msg)
+            code = refused.group(1) if refused else ""
+            if code == "401":
+                self.denied[host] = self.denied.get(host, 0) + 1
+            if code == "403" or self.denied.get(host, 0) >= TRIES_401:
+                self._refuse(host, code)
+            else:
+                log.info("news: article %s: %s", link[:80], msg)
             text = ""
         with self.lock:
             self.articles[link] = text
             self.version += 1
         return True
+
+    def _refuse(self, host: str, code: str) -> None:
+        """Stop asking a site that turns its pages away (a 403, or
+        TRIES_401 401s in a row): its stories keep their feed summaries."""
+        with self.lock:
+            if host in self.refused:
+                return
+            self.refused.add(host)
+            self.article_queue = [k for k in self.article_queue
+                                  if site(k) != host]
+        log.info("news: %s refuses story pages (%s); headlines and "
+                 "summaries only from it", host, code)
 
     # -- one round of each kind ------------------------------------------------
     def refresh(self, kind: str) -> None:
