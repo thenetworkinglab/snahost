@@ -292,9 +292,18 @@ last data, marked STALE.
 
 The screen starts **LIVE**: snahost keeps the half-duplex direction, so the
 keyboard stays locked, the clock ticks every second and new data appears
-by itself. LIVE mode keeps moving, so a CRT left on it doesn't burn in:
+by itself. LIVE mode keeps moving, so a screen left on it doesn't burn
+in:
 
 - **The headlines crawl** across the dashboard, under the title.
+- **The boxes go round the screen.** Each time the dashboard comes back,
+  the weather, markets and third panel move one place clockwise: across
+  the top, then stacked down the right side (the headlines beside them,
+  two lines each), across the bottom, then down the left. For the second
+  half of the round the title bar and the crawl are at the bottom, and
+  the status line moves to the right. Attn, or a story, brings them back
+  to the top. On 80 columns the markets drop their change and sparkline
+  at the side, and there is no third panel.
 - **The screens take turns:** the dashboard, then the **WIRE**, which
   picks a story and types it out a few characters at a time, up to three
   pages, then a **big clock** with the date and weather.
@@ -345,8 +354,12 @@ home of the IBM mainframe:
 ```
 
 LIVE mode's settings go in `"display"`; these are the defaults. A
-`"rotation"` of just `["dash"]` keeps the dashboard up, `"crawl_cps": 0`
-stops the crawl, and `"saver_minutes": 0` turns the screen saver off.
+`"rotation"` of just `["dash"]` keeps the dashboard up (moving the boxes
+every `"dash_secs"`), `"crawl_cps": 0` stops the crawl, `"orbit": false`
+keeps the boxes at the top, and `"saver_minutes": 0` turns the screen
+saver off: for a display nobody types on, such as a
+[kiosk3270](https://github.com/thenetworkinglab/kiosk3270) screen, the
+moving boxes keep it from burning in without it going dark.
 `"articles": false` (at the top level) fetches no story pages. A site
 that turns its pages away is left alone for the rest of the run after
 one 403 (as paywalled papers send) or three 401s in a row; its stories
@@ -358,7 +371,7 @@ keep the feed's summary.
   "display": {"rotation": ["dash", "wire", "clock"],
               "dash_secs": 60, "clock_secs": 20,
               "type_cps": 60, "wire_pages": 3, "page_hold": 6,
-              "crawl_cps": 6, "side_secs": 20,
+              "crawl_cps": 6, "side_secs": 20, "orbit": true,
               "saver_minutes": 20, "saver_move": 15,
               "frame": 0.25}
 }

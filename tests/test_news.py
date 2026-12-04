@@ -462,6 +462,89 @@ class WideScreenTests(unittest.TestCase):
         self.assertTrue(all(len(r.rstrip()) <= 80 for r in rows))
 
 
+class OrbitTests(unittest.TestCase):
+    """LIVE mode moves the boxes round the screen, clockwise, a step each
+    time the dashboard comes back; the title bar goes to the bottom for
+    the second half of the round."""
+    LONG = ("Expired driver's licences found to have been improperly shared "
+            "in ten more prefectures, ministry says after audit of records")
+
+    def draw(self, pos, rows=41, cols=132):
+        import dataclasses
+        from types import SimpleNamespace as NS
+        svc = service(display=quick(crawl_cps=0))
+        svc.news.data = [dataclasses.replace(s, title=self.LONG) if k == 0
+                         else s for k, s in enumerate(svc.news.data)]
+        port = NS(name="TN1", host=None, clock=lambda: 5.0,
+                  screen_size=(rows, cols), alt_screen=True, caps=None)
+        app = NewsApp("NEWS", port, svc, wall=lambda: 1795955400.0)
+        app._layout(rows, cols, True)
+        app.orbit_i = ["top", "right", "bottom", "left"].index(pos)
+        return app._draw().vt.text().split("\n")
+
+    @staticmethod
+    def at(rows, text):
+        """(row, column) where text first appears."""
+        for r, line in enumerate(rows):
+            if text in line:
+                return r, line.index(text)
+        return None
+
+    def test_four_places(self):
+        last = 41 - 3                              # the drawing's last row
+        rows = self.draw("top")
+        self.assertEqual(self.at(rows, TITLE), (0, 1))
+        self.assertEqual(self.at(rows, "WEATHER")[0], 2)
+        self.assertLess(self.at(rows, "WEATHER")[0], self.at(rows, "HEADLINES")[0])
+        rows = self.draw("right")
+        self.assertEqual(self.at(rows, TITLE), (0, 1))
+        self.assertEqual(self.at(rows, "HEADLINES"), (2, 3))
+        self.assertEqual(self.at(rows, "WEATHER"), (2, 132 - 46 + 3))
+        self.assertGreater(self.at(rows, "MARKETS")[0], 2)    # stacked
+        self.assertGreater(self.at(rows, "WORLD CLOCKS")[0],
+                           self.at(rows, "MARKETS")[0])
+        rows = self.draw("bottom")
+        self.assertEqual(self.at(rows, TITLE), (last, 1))
+        self.assertEqual(self.at(rows, "HEADLINES")[0], 0)
+        self.assertGreater(self.at(rows, "WEATHER")[0], self.at(rows, "6 ")[0])
+        rows = self.draw("left")
+        self.assertEqual(self.at(rows, TITLE), (last, 1))
+        self.assertEqual(self.at(rows, "WEATHER"), (0, 3))
+        self.assertEqual(self.at(rows, "HEADLINES"), (0, 46 + 3))
+
+    def test_beside_the_boxes_a_story_takes_two_lines(self):
+        rows = self.draw("right")
+        r, c = self.at(rows, "Expired driver's")
+        self.assertEqual(c, 12)
+        self.assertIn("ministry says", rows[r + 1])
+        self.assertEqual(rows[r + 1][2:12].strip(), "")     # no number
+        self.assertRegex(rows[r + 2], r"^│ +2 ")            # the next story
+        rows = self.draw("top")                              # one line
+        r, _ = self.at(rows, "Expired driver's")
+        self.assertRegex(rows[r + 1], r"^│ +2 ")
+
+    def test_eighty_columns(self):
+        for pos in ("right", "left"):
+            rows = self.draw(pos, rows=31, cols=80)
+            self.assertTrue(all(len(x.rstrip()) <= 80 for x in rows), pos)
+            text = "\n".join(rows)
+            self.assertNotIn("WORLD CLOCKS", text)            # no room
+            self.assertIn("+1.89%", text)                     # narrow markets
+            self.assertNotIn("+4.61", text)
+            r, _ = self.at(rows, "Expired driver's")
+            self.assertIn("improper...", rows[r + 1])   # cut short
+            self.assertRegex(rows[r + 1], r"│    licences")  # under the source
+
+    def test_two_lines(self):
+        from snahost.newsapp import two_lines
+        self.assertEqual(two_lines("short", 10, 10), ("short", ""))
+        self.assertEqual(two_lines("one two three four", 9, 20),
+                         ("one two", "three four"))
+        self.assertEqual(two_lines("one two three four", 9, 8),
+                         ("one two", "three..."))
+        self.assertEqual(two_lines("abcdefghijkl", 5, 20), ("abcde", "fghijkl"))
+
+
 def quick(**kw):
     d = dict(newsfeed.DEFAULTS["display"], dash_secs=2, clock_secs=2,
              type_cps=200, page_hold=1, saver_minutes=0)
@@ -565,6 +648,47 @@ class LiveScreenTests(ScreenTests):
         self.assertIn(TITLE, rig.pc.screens[-1])
         self.assertTrue(rig.pc.host_may_send)
         self.assertEqual(rig.pc.violations, [])
+
+    def test_the_boxes_go_round_each_time_the_dashboard_comes_back(self):
+        rig, app = self.live_rig(rotation=["dash"], dash_secs=2)
+        self.assertEqual(app.orbit_i, 0)
+        seen = []
+        for _ in range(4):
+            rig.advance(2.25)
+            lines = rig.pc.screens[-1].split("\n")
+            seen.append((app.orbit_i, lines))
+        self.assertEqual([i for i, _ in seen], [1, 2, 3, 0])
+        right, bottom, left, top = (lines for _, lines in seen)
+        self.assertIn("HEADLINES", right[2][:20])
+        self.assertIn("WEATHER", right[2][40:])
+        self.assertIn(TITLE, bottom[21])               # title at the bottom
+        self.assertRegex(bottom[20], r"[A-Z]+: ")      # the crawl above it
+        self.assertIn("HEADLINES", bottom[0])
+        self.assertTrue(bottom[22].rstrip().endswith("Attn to use the "
+                                                     "keyboard."))
+        self.assertTrue(bottom[22].startswith("   "))  # status to the right
+        self.assertIn("WEATHER", left[0][:20])
+        self.assertIn(TITLE, top[0])
+        self.assertTrue(top[22].startswith(" LIVE"))
+        self.assertEqual(rig.pc.violations, [])
+
+    def test_attn_brings_the_boxes_back_to_the_top(self):
+        rig, app = self.live_rig(rotation=["dash"], dash_secs=2)
+        rig.advance(4.5)
+        self.assertEqual(app.orbit_i, 2)
+        self.attn(rig)
+        lines = rig.pc.screens[-1].split("\n")
+        self.assertIn(TITLE, lines[0])
+        self.assertIn("WEATHER", lines[2])
+        rig.pc.press(0xC1)                          # PF13: LIVE, from the top
+        rig.pump()
+        self.assertEqual(app.orbit_i, 0)
+
+    def test_orbit_off(self):
+        rig, app = self.live_rig(rotation=["dash"], dash_secs=2, orbit=False)
+        rig.advance(4.5)
+        self.assertEqual(app.orbit_i, 0)
+        self.assertIn("WEATHER", rig.pc.screens[-1].split("\n")[2])
 
     def test_frames_wait_for_their_response(self):
         rig, app = self.live_rig(dash_secs=60)

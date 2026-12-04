@@ -15,9 +15,13 @@ ENTER shows that story (PF19/PF20 page through it), PF5 fetches
 everything again, PF13 goes back to LIVE, and PF3 logs off.  The data
 comes from newsfeed.NewsService.
 
-LIVE mode moves, so a CRT doesn't burn in: headlines crawl across the
+LIVE mode moves, so a screen doesn't burn in: headlines crawl across the
 dashboard, and it takes turns with the WIRE screen, which types out a
-random story a few characters at a time, and a big clock.  Left alone
+random story a few characters at a time, and a big clock.  Each time the
+dashboard comes back, its boxes move one place round the screen,
+clockwise: across the top, down the right side (the headlines two lines
+each beside them), across the bottom, down the left; the title bar goes
+to the bottom for the second half of the round.  Left alone
 long enough it becomes a screen saver: the screen goes dark but for a
 small clock and headline that move every few seconds; Attn wakes it.
 Live frames ask for a definite response and the next waits for it, so a
@@ -56,6 +60,8 @@ MARKETS_W = 46                       # and the markets', on a wide screen
 WIDE = 120          # this many columns or more: a third panel, which shows
 SIDES = ("clocks", "network")        # these in turn
 SCENES = ("dash", "wire", "clock")
+ORBIT = ("top", "right", "bottom", "left")    # where the boxes go, in turn
+COLUMN_W = 46                         # the boxes' column at the side (wide)
 RSP_TIMEOUT = 10.0                   # give up waiting for a frame's response
 
 # big clock digits, 3x5, drawn two cells wide
@@ -135,6 +141,20 @@ def money(x: float) -> str:
     return "{:,.2f}".format(x)
 
 
+def two_lines(text: str, w1: int, w2: int) -> Tuple[str, str]:
+    """text in a line of w1 and one of w2, broken between words; what
+    doesn't fit ends in "..."."""
+    if len(text) <= w1:
+        return text, ""
+    cut = text.rfind(" ", 0, w1 + 1)
+    if cut <= 0:
+        cut = w1
+    first, rest = text[:cut].rstrip(), text[cut:].strip()
+    if len(rest) > w2:
+        rest = rest[:max(0, w2 - 3)].rstrip() + "..."
+    return first, rest
+
+
 class NewsApp:
     """One terminal's NEWS session.  `port` is the LU session (as for
     TermApp): send_3270(stream, cd, on_done), has_direction, screen_size,
@@ -155,6 +175,7 @@ class NewsApp:
         # LIVE mode's screens
         self.scene = "dash"
         self.rot_i = 0
+        self.orbit_i = 0                      # ORBIT: where the boxes are
         self.scene_at = self.touched = self.crawl_t0 = self._now()
         self.wire: Optional[dict] = None
         self.recent: List[str] = []           # links lately on the wire
@@ -164,7 +185,7 @@ class NewsApp:
         # what the terminal shows now, row by row, so a frame sends only
         # the rows that changed
         self.sent: Dict[int, bytes] = {}
-        self.sent_status: Optional[Tuple[str, bool]] = None
+        self.sent_status: Optional[Tuple[str, bool, bool]] = None
         self.sent_prompt: Optional[bool] = None
         self.inflight = False
         self.inflight_at = 0.0
@@ -319,11 +340,16 @@ class NewsApp:
         self.live = True
         self.touched = self._now()
         self.rot_i = 0
-        self._start_scene(self._rotation()[0], self.touched)
+        self.orbit_i = 0
+        self._start_scene(self._rotation()[0], self.touched, move=False)
 
-    def _start_scene(self, name: str, now: float) -> None:
+    def _start_scene(self, name: str, now: float, move: bool = True) -> None:
         if name == "wire" and not self._pick_wire(now):
             name = "dash"
+        if name == "dash" and move and self.opt("orbit"):
+            self.orbit_i = (self.orbit_i + 1) % len(ORBIT)
+            log.debug("%s: NEWS: boxes to the %s", self.port.name,
+                      ORBIT[self.orbit_i])
         if name == "dash" and self.scene != "dash":
             self.crawl_t0 = now
         self.scene, self.scene_at = name, now
@@ -387,7 +413,7 @@ class NewsApp:
     # -- the wire screen ----------------------------------------------------------
     def _wire_box(self) -> Tuple[int, int]:
         """(first row inside the box, rows inside it)."""
-        return 3, self.trows - 2 - 2
+        return (1 if self._title_bottom() else 3), self.trows - 2 - 2
 
     def _pick_wire(self, now: float) -> bool:
         """Choose a story for the wire: one whose full text is in, if any,
@@ -436,7 +462,7 @@ class NewsApp:
         right = self._when(s.when)
         if npages > 1:
             right = ("PAGE %d/%d  " % (w["page"] + 1, npages)) + right
-        cv.box(2, 0, h + 2, self.cols, "WIRE: " + s.source, right)
+        cv.box(top - 1, 0, h + 2, self.cols, "WIRE: " + s.source, right)
         r = top
         for line in w["title"]:
             cv.put(r, 2, line, WHITE)
@@ -506,7 +532,7 @@ class NewsApp:
             cv.put(r + i, c, text, sgr)
 
     # -- the headline crawl ------------------------------------------------------------
-    def _draw_crawl(self, cv: Canvas, now: float) -> None:
+    def _draw_crawl(self, cv: Canvas, now: float, row: int) -> None:
         cps = float(self.opt("crawl_cps"))
         stories = self._stories()
         if cps <= 0 or not stories:
@@ -527,7 +553,7 @@ class NewsApp:
                 continue
             piece = text[skip:][:self.cols - col]
             skip = 0
-            cv.put(1, col, piece, sgr)
+            cv.put(row, col, piece, sgr)
             col += len(piece)
 
     # -- drawing ------------------------------------------------------------------
@@ -535,8 +561,9 @@ class NewsApp:
         return list(self.service.news.data or [])
 
     def _news_rows(self) -> int:
-        top = 2 + self._panel_h()
-        return max(1, self.trows - top - 2)
+        """Stories on a page of headlines."""
+        _, _, (_, _, h, _), two = self._dash_layout()
+        return max(1, (h - 2) // (2 if two else 1))
 
     def _pages(self) -> int:
         n = len(self._stories())
@@ -547,6 +574,37 @@ class NewsApp:
         quotes = self.service.markets.data or []
         return max(6, min(len(quotes), 10)) + 2
 
+    # -- where things go: the boxes move round the screen ----------------------
+    def _pos(self) -> str:
+        """Where the boxes are: they move only in LIVE mode, and a story
+        or the keyboard brings them back to the top."""
+        if self.live and self.view is None and self.opt("orbit"):
+            return ORBIT[self.orbit_i]
+        return "top"
+
+    def _title_bottom(self) -> bool:
+        """The title bar (and the crawl) at the bottom: for the second half
+        of the round, so it doesn't stay in one place either."""
+        return self._pos() in ("bottom", "left")
+
+    def _dash_layout(self):
+        """(panels (r, c, h, w), "row" or "column", headlines (r, c, h, w),
+        two lines per story) for where the boxes are now."""
+        pos = self._pos()
+        r0, h = (0 if self._title_bottom() else 2), self.trows - 2
+        if pos in ("top", "bottom"):
+            ph = self._panel_h()
+            if pos == "top":
+                return ((r0, 0, ph, self.cols), "row",
+                        (r0 + ph, 0, h - ph, self.cols), False)
+            return ((r0 + h - ph, 0, ph, self.cols), "row",
+                    (r0, 0, h - ph, self.cols), False)
+        sw = COLUMN_W if self.cols >= WIDE else WEATHER_W
+        if pos == "right":
+            return ((r0, self.cols - sw, h, sw), "column",
+                    (r0, 0, h, self.cols - sw), True)
+        return ((r0, 0, h, sw), "column", (r0, sw, h, self.cols - sw), True)
+
     def _draw(self) -> Canvas:
         cv = Canvas(self.trows, self.cols)
         now = self._now()
@@ -554,8 +612,10 @@ class NewsApp:
         if scene == "saver":
             self._draw_saver(cv)
             return cv
-        cv.put(0, 1, TITLE, WHITE)
-        cv.right(0, self.cols - 1,
+        bottom = self._title_bottom()
+        title_row = self.trows - 1 if bottom else 0
+        cv.put(title_row, 1, TITLE, WHITE)
+        cv.right(title_row, self.cols - 1,
                  time.strftime("%a %d %b %Y  %H:%M:%S %Z",
                                time.localtime(self.wall())).upper(), TURQ)
         if self.view is not None:
@@ -565,55 +625,79 @@ class NewsApp:
         elif scene == "clock":
             self._draw_clock(cv)
         else:
-            self._draw_crawl(cv, now)
-            self._draw_weather(cv)
-            self._draw_markets(cv)
-            if self.cols >= WIDE:
-                self._draw_side(cv, now)
-            self._draw_news(cv)
+            self._draw_crawl(cv, now, self.trows - 2 if bottom else 1)
+            panels, how, news, two = self._dash_layout()
+            self._draw_panels(cv, now, panels, how)
+            self._draw_news(cv, news, two)
         return cv
+
+    def _draw_panels(self, cv: Canvas, now: float, rect, how: str) -> None:
+        """Weather, markets and (on a wide screen) the third panel: side by
+        side in a row, or stacked in a column."""
+        r, c, h, w = rect
+        wide = self.cols >= WIDE
+        if how == "row":
+            self._draw_weather(cv, r, c, h, WEATHER_W)
+            mw = MARKETS_W if wide else w - WEATHER_W
+            self._draw_markets(cv, r, c + WEATHER_W, h, mw)
+            if wide:
+                c0 = c + WEATHER_W + MARKETS_W
+                self._draw_side(cv, now, r, c0, h, w - (c0 - c))
+            return
+        mh = self._panel_h()
+        x = self.service.weather.data
+        days = len(x.days) if x is not None else 4
+        want = max(6, min(12, 5 + days))      # the weather's own height
+        if wide and h - mh - want >= 6:       # room for the third panel
+            wh, sh = want, h - mh - want
+        else:
+            wh, sh = max(6, min(want, h - mh)), 0
+        mh = h - wh - sh
+        self._draw_weather(cv, r, c, wh, w)
+        self._draw_markets(cv, r + wh, c, mh, w)
+        if sh:
+            self._draw_side(cv, now, r + wh + mh, c, sh, w)
 
     def _stale(self, sec) -> str:
         return "STALE" if sec.stale and sec.data is not None else ""
 
-    def _draw_weather(self, cv: Canvas) -> None:
-        sec, h = self.service.weather, self._panel_h()
-        cv.box(2, 0, h, WEATHER_W, "WEATHER: " + self.service.place,
+    def _draw_weather(self, cv: Canvas, r0: int, c0: int, h: int,
+                      w: int) -> None:
+        sec = self.service.weather
+        cv.box(r0, c0, h, w, "WEATHER: " + self.service.place,
                self._stale(sec), right_sgr=RED)
-        w = sec.data
-        if w is None:
-            cv.put(4, 2, ("NO DATA: " + sec.error) if sec.error
-                   else "LOADING...", RED if sec.error else YELLOW)
+        x = sec.data
+        c = c0 + 2
+        if x is None:
+            cv.put(r0 + 2, c, (("NO DATA: " + sec.error) if sec.error
+                               else "LOADING...")[:w - 4],
+                   RED if sec.error else YELLOW)
             return
-        if w.temp is not None:
-            cv.put(3, 2, "NOW", WHITE)
-            cv.put(3, 8, "%d°C" % round(w.temp), YELLOW)
-            cv.put(3, 15, w.sky, GREEN)
-        if w.wind is not None:
-            cv.put(4, 2, "WIND", WHITE)
-            cv.put(4, 8, "%d KM/H" % round(w.wind), GREEN)
-        for i, (date, code, hi, lo) in enumerate(w.days[:max(0, h - 5)]):
+        if x.temp is not None:
+            cv.put(r0 + 1, c, "NOW", WHITE)
+            cv.put(r0 + 1, c + 6, "%d°C" % round(x.temp), YELLOW)
+            cv.put(r0 + 1, c + 13, x.sky[:w - 17], GREEN)
+        if x.wind is not None:
+            cv.put(r0 + 2, c, "WIND", WHITE)
+            cv.put(r0 + 2, c + 6, "%d KM/H" % round(x.wind), GREEN)
+        for i, (date, code, hi, lo) in enumerate(x.days[:max(0, h - 5)]):
             day = time.strftime("%a", time.strptime(date, "%Y-%m-%d")).upper()
-            r = 6 + i
-            cv.put(r, 2, "TODAY" if i == 0 else day, WHITE)
-            cv.put(r, 8, "%3d/%-3d" % (round(hi), round(lo)), YELLOW)
-            cv.put(r, 15, WMO.get(code, "?")[:WEATHER_W - 17], GREEN)
-
-    def _markets_w(self) -> int:
-        return MARKETS_W if self.cols >= WIDE else self.cols - WEATHER_W
+            r = r0 + 4 + i
+            cv.put(r, c, "TODAY" if i == 0 else day, WHITE)
+            cv.put(r, c + 6, "%3d/%-3d" % (round(hi), round(lo)), YELLOW)
+            cv.put(r, c + 13, WMO.get(code, "?")[:w - 17], GREEN)
 
     # -- the third panel, on a wide screen ----------------------------------------
     def _side(self, now: float) -> str:
         secs = max(1.0, float(self.opt("side_secs")))
         return SIDES[int(now // secs) % len(SIDES)]
 
-    def _draw_side(self, cv: Canvas, now: float) -> None:
-        c0 = WEATHER_W + MARKETS_W
-        w, h = self.cols - c0, self._panel_h()
+    def _draw_side(self, cv: Canvas, now: float, r0: int, c0: int, h: int,
+                   w: int) -> None:
         if self._side(now) == "clocks":
-            self._draw_clocks(cv, c0, w, h)
+            self._draw_clocks(cv, r0, c0, w, h)
         else:
-            self._draw_network(cv, c0, w, h)
+            self._draw_network(cv, r0, c0, w, h)
 
     def _clock_list(self) -> List[Tuple[str, str]]:
         """(name, zone): the weather's place first, then the configured
@@ -637,15 +721,18 @@ class NewsApp:
         except Exception:                            # noqa: BLE001
             return None
 
-    def _draw_clocks(self, cv: Canvas, c0: int, w: int, h: int) -> None:
-        cv.box(2, c0, h, w, "WORLD CLOCKS")
+    def _draw_clocks(self, cv: Canvas, r0: int, c0: int, w: int,
+                     h: int) -> None:
+        cv.box(r0, c0, h, w, "WORLD CLOCKS")
         inner = h - 2
-        col_w = (w - 4) // 2
+        clocks = self._clock_list()
+        ncol = 1 if len(clocks) <= inner - 2 else 2   # one column if it fits
+        col_w = (w - 4) // ncol
         name_w = col_w - 11                   # "NAME  HH:MM DDD" and a gap
-        slots = max(0, inner - 2) * 2         # leave a gap and the sun line
+        slots = max(0, inner - 2) * ncol      # leave a gap and the sun line
         wall = self.wall()
         shown = 0
-        for name, zone in self._clock_list():
+        for name, zone in clocks:
             if shown >= slots:
                 break
             tz = self._zone(zone)
@@ -655,8 +742,8 @@ class NewsApp:
             if len(name) > name_w:
                 cut = name.rfind(" ", 0, name_w + 1)
                 name = name[:cut if cut > 0 else name_w]
-            r = 3 + shown // 2
-            c = c0 + 2 + (shown % 2) * (col_w + 1)
+            r = r0 + 1 + shown // ncol
+            c = c0 + 2 + (shown % ncol) * (col_w + 1)
             day = 6 <= t.hour < 18
             cv.put(r, c, name, WHITE)
             cv.put(r, c + name_w + 1, t.strftime("%H:%M"),
@@ -671,16 +758,16 @@ class NewsApp:
                         - (int(rise[:2]) * 60 + int(rise[3:])))
             except ValueError:
                 mins = -1
-            r = 2 + inner
+            r = r0 + inner
             cv.put(r, c0 + 2, "SUNRISE", WHITE)
             cv.put(r, c0 + 10, rise, YELLOW)
             cv.put(r, c0 + 17, "SUNSET", WHITE)
             cv.put(r, c0 + 24, sets, YELLOW)
-            if mins > 0:
+            if mins > 0 and w >= 4 + 43:      # and the daylight, if it fits
                 cv.put(r, c0 + 31, "DAYLIGHT", WHITE)
                 cv.put(r, c0 + 40, "%d:%02d" % divmod(mins, 60), YELLOW)
         elif shown == 0:
-            cv.put(3, c0 + 2, "LOADING...", YELLOW)
+            cv.put(r0 + 1, c0 + 2, "LOADING...", YELLOW)
 
     def _host(self):
         """The Host this terminal is on: a TN3270 connection has it, an
@@ -722,8 +809,9 @@ class NewsApp:
                               (24, "%dx%d" % s.screen_size, GREEN)])
         return lines
 
-    def _draw_network(self, cv: Canvas, c0: int, w: int, h: int) -> None:
-        cv.box(2, c0, h, w, "NETWORK")
+    def _draw_network(self, cv: Canvas, r0: int, c0: int, w: int,
+                      h: int) -> None:
+        cv.box(r0, c0, h, w, "NETWORK")
         host = self._host()
         inner = h - 2
         lines = self._network_lines()
@@ -735,38 +823,43 @@ class NewsApp:
             lines = lines[:room - 1] + [[(2, "+%d MORE" % more, YELLOW)]]
         for i, line in enumerate(lines):
             for col, text, sgr in line:
-                cv.put(3 + i, c0 + 2 + col, str(text)[:w - 4 - col], sgr)
+                cv.put(r0 + 1 + i, c0 + 2 + col, str(text)[:w - 4 - col],
+                       sgr)
         if host is not None and (host.frames_in or host.frames_out):
-            cv.put(2 + inner, c0 + 2,
+            cv.put(r0 + inner, c0 + 2,
                    ("FRAMES IN %s OUT %s  PIUS IN %s OUT %s" % tuple(
                        "{:,}".format(n) for n in (
                            host.frames_in, host.frames_out,
                            host.pius_in, host.pius_out)))[:w - 4], BLUE)
 
-    def _draw_markets(self, cv: Canvas) -> None:
-        sec, h = self.service.markets, self._panel_h()
-        c0, w = WEATHER_W, self._markets_w()
-        cv.box(2, c0, h, w, "MARKETS (DELAYED)", self._stale(sec),
+    def _draw_markets(self, cv: Canvas, r0: int, c0: int, h: int,
+                      w: int) -> None:
+        sec = self.service.markets
+        cv.box(r0, c0, h, w, "MARKETS (DELAYED)", self._stale(sec),
                right_sgr=RED)
         quotes: List[Quote] = sec.data or []
         if not quotes:
-            cv.put(4, c0 + 2, ("NO DATA: " + sec.error)[:w - 4] if sec.error
-                   else "LOADING...", RED if sec.error else YELLOW)
+            cv.put(r0 + 2, c0 + 2, ("NO DATA: " + sec.error)[:w - 4]
+                   if sec.error else "LOADING...",
+                   RED if sec.error else YELLOW)
             return
         for i, q in enumerate(quotes[:h - 2]):
-            r, c = 3 + i, c0 + 2
+            r, c = r0 + 1 + i, c0 + 2
             up = q.change >= 0
             colour = GREEN if up else RED
             cv.put(r, c, q.name[:8], WHITE)
             cv.right(r, c + 19, money(q.price), TURQ)
+            if w < MARKETS_W:                  # narrow: price and per cent
+                cv.right(r, c0 + w - 2, "%+.2f%%" % q.pct, colour)
+                continue
             cv.right(r, c + 28, "%+.2f" % q.change, colour)
             cv.right(r, c + 36, "%+.2f%%" % q.pct, colour)
             cv.put(r, c + 38, spark(q.closes, max(0, w - 42)), colour)
 
-    def _draw_news(self, cv: Canvas) -> None:
+    def _draw_news(self, cv: Canvas, rect, two: bool) -> None:
+        """The headlines: one line each, or two beside a column of boxes."""
         sec = self.service.news
-        top = 2 + self._panel_h()
-        h = self.trows - top
+        top, c0, h, w = rect
         stories = self._stories()
         per = self._news_rows()
         self.page = min(self.page, self._pages() - 1)
@@ -774,24 +867,32 @@ class NewsApp:
         right = "PAGE %d/%d" % (self.page + 1, self._pages())
         if self._stale(sec):
             right = "STALE  " + right
-        cv.box(top, 0, h, self.cols, "HEADLINES" + (": " + sources
-                                                     if sources else ""),
+        cv.box(top, c0, h, w, "HEADLINES" + (": " + sources
+                                              if sources else ""),
                right, right_sgr=RED if sec.stale else TURQ)
         if not stories:
-            cv.put(top + 2, 2, ("NO DATA: " + sec.error)[:self.cols - 4]
+            cv.put(top + 2, c0 + 2, ("NO DATA: " + sec.error)[:w - 4]
                    if sec.error else "LOADING...",
                    RED if sec.error else YELLOW)
             return
         first = self.page * per
         for i, s in enumerate(stories[first:first + per]):
-            r = top + 1 + i
+            r = top + 1 + i * (2 if two else 1)
             n = first + i + 1
-            cv.put(r, 2, "%2d" % n, YELLOW)
-            cv.put(r, 5, s.source[:6], TURQ)
+            cv.put(r, c0 + 2, "%2d" % n, YELLOW)
+            cv.put(r, c0 + 5, s.source[:6], TURQ)
             when = self._when(s.when)
-            width = self.cols - 13 - len(when) - 3
-            cv.put(r, 12, s.title[:width], GREEN)
-            cv.right(r, self.cols - 2, when, BLUE)
+            width = w - 13 - len(when) - 3
+            if two:
+                # the second line under the title; when narrow, from under
+                # the source, for more room
+                c2 = c0 + (12 if w >= 60 else 5)
+                line1, line2 = two_lines(s.title, width, c0 + w - 2 - c2)
+                cv.put(r, c0 + 12, line1, GREEN)
+                cv.put(r + 1, c2, line2, GREEN)
+            else:
+                cv.put(r, c0 + 12, s.title[:width], GREEN)
+            cv.right(r, c0 + w - 2, when, BLUE)
 
     def _when(self, t: Optional[float]) -> str:
         if not t:
@@ -805,7 +906,8 @@ class NewsApp:
         stories = self._stories()
         if not stories:
             self.view = None
-            return self._draw_news(cv)
+            _, _, news, two = self._dash_layout()
+            return self._draw_news(cv, news, two)
         self.view = min(self.view, len(stories) - 1)
         s = stories[self.view]
         h, w = self.trows - 2, self.cols
@@ -900,9 +1002,12 @@ class NewsApp:
             out += bytes([SBA]) + enc_addr(self.prompt_at + 1) + (
                 "===>" if prompt else "    ").encode(ds3270.EBCDIC)
         self.sent_prompt = prompt
-        status = (self._status_text(), self.live)
+        # the status line goes to the right with the title bar at the
+        # bottom, so it doesn't stay in one place either
+        status = (self._status_text(), self.live, self._title_bottom())
         if full or final or status != self.sent_status:
-            text = status[0][:self.cols - 1].ljust(self.cols - 1)
+            text = status[0][:self.cols - 1]
+            text = (text.rjust if status[2] else text.ljust)(self.cols - 1)
             out += (bytes([SBA]) + enc_addr(self.status_at)
                     + bytes([SF, enc_attr(A_PROT), termapp.SA,
                              termapp.XA_COLOR,

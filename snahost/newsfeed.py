@@ -80,6 +80,7 @@ DEFAULTS = {
         "clock_secs": 20,          # and the big clock
         "type_cps": 60,            # wire screen typing speed, characters/s
         "side_secs": 20,           # wide screens: clocks, network, in turn
+        "orbit": True,             # the boxes move round the screen
         "wire_pages": 3,           # at most this many pages of a story
         "page_hold": 6,            # seconds to read each typed page
         "crawl_cps": 6,            # headline crawl speed; 0 = no crawl

@@ -7,6 +7,13 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
 ### Added
 
+- **NEWS's boxes go round the screen**, so no part of a screen left on
+  LIVE keeps the same picture. Each time the dashboard comes back, the
+  weather, markets and third panel move one place clockwise: top, right
+  (stacked, with the headlines two lines each beside them), bottom,
+  left. The title bar and crawl go to the bottom, and the status line to
+  the right, for the second half of the round. `"orbit": false` keeps
+  them at the top.
 - **SDLC, tested:** OS/2 1.3 EE Communications Manager on a PS/2 Model
   55SX with an IBM Multiprotocol Adapter/A reaches snahost over SDLC,
   through a Cisco AS2511-RJ's DLSw+ local switching. snahost needed no
