@@ -13,7 +13,8 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   (stacked, with the headlines two lines each beside them), bottom,
   left. The title bar and crawl go to the bottom, and the status line to
   the right, for the second half of the round. `"orbit": false` keeps
-  them at the top.
+  them at the top. At the side, the world clocks or network box goes
+  below the markets on 80 columns too, when there's room.
 - **SDLC, tested:** OS/2 1.3 EE Communications Manager on a PS/2 Model
   55SX with an IBM Multiprotocol Adapter/A reaches snahost over SDLC,
   through a Cisco AS2511-RJ's DLSw+ local switching. snahost needed no

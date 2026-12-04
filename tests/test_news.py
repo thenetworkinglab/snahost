@@ -528,12 +528,16 @@ class OrbitTests(unittest.TestCase):
             rows = self.draw(pos, rows=31, cols=80)
             self.assertTrue(all(len(x.rstrip()) <= 80 for x in rows), pos)
             text = "\n".join(rows)
-            self.assertNotIn("WORLD CLOCKS", text)            # no room
+            self.assertIn("WORLD CLOCKS", text)               # below markets
+            self.assertGreater(self.at(rows, "WORLD CLOCKS")[0],
+                               self.at(rows, "MARKETS")[0])
             self.assertIn("+1.89%", text)                     # narrow markets
             self.assertNotIn("+4.61", text)
             r, _ = self.at(rows, "Expired driver's")
             self.assertIn("improper...", rows[r + 1])   # cut short
             self.assertRegex(rows[r + 1], r"│    licences")  # under the source
+        rows = self.draw("right", rows=24, cols=80)
+        self.assertNotIn("WORLD CLOCKS", "\n".join(rows))      # no room
 
     def test_two_lines(self):
         from snahost.newsapp import two_lines

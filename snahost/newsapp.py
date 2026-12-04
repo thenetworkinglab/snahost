@@ -644,11 +644,13 @@ class NewsApp:
                 c0 = c + WEATHER_W + MARKETS_W
                 self._draw_side(cv, now, r, c0, h, w - (c0 - c))
             return
+        # weather and markets as tall as they need, the third panel below
+        # them in what's left, if that's enough for it
         mh = self._panel_h()
         x = self.service.weather.data
         days = len(x.days) if x is not None else 4
         want = max(6, min(12, 5 + days))      # the weather's own height
-        if wide and h - mh - want >= 6:       # room for the third panel
+        if h - mh - want >= 6:                # room for the third panel
             wh, sh = want, h - mh - want
         else:
             wh, sh = max(6, min(want, h - mh)), 0
@@ -726,7 +728,8 @@ class NewsApp:
         cv.box(r0, c0, h, w, "WORLD CLOCKS")
         inner = h - 2
         clocks = self._clock_list()
-        ncol = 1 if len(clocks) <= inner - 2 else 2   # one column if it fits
+        # one column if they fit, or if two would leave no room for names
+        ncol = 1 if len(clocks) <= inner - 2 or w < MARKETS_W else 2
         col_w = (w - 4) // ncol
         name_w = col_w - 11                   # "NAME  HH:MM DDD" and a gap
         slots = max(0, inner - 2) * ncol      # leave a gap and the sun line
@@ -775,12 +778,15 @@ class NewsApp:
         return (getattr(self.port, "host", None)
                 or getattr(getattr(self.port, "pu", None), "host", None))
 
-    def _network_lines(self) -> List[List[Tuple[int, str, str]]]:
+    def _network_lines(self, narrow: bool = False
+                       ) -> List[List[Tuple[int, str, str]]]:
         """One list of (column, text, colour) per line: each PU and its
-        LUs in session, then the TN3270 connections."""
+        LUs in session, then the TN3270 connections.  Narrow: closer
+        together, for the column at the side of an 80-column screen."""
         host = self._host()
         if host is None:
             return []
+        b, c = (11, 22) if narrow else (13, 24)
         lines = []
         for pu in list(host.pus.values()):
             xid = getattr(pu, "peer_xid", b"") or b""
@@ -788,25 +794,26 @@ class NewsApp:
                     else "PU 2.0" if xid[:1] == b"\x02" else "")
             up = pu.state == "ACTIVE"
             lines.append([(0, pu.name, WHITE),
-                          (13, pu.state, GREEN if up else YELLOW),
-                          (24, kind, TURQ)])
+                          (b, pu.state, GREEN if up else YELLOW),
+                          (c, kind, TURQ)])
             for lu in list(pu.lus.values()):
                 if lu.state != "DATA":
                     continue
-                lines.append([(2, lu.name, WHITE), (13, lu.applid, TURQ),
-                              (24, "%dx%d" % lu.screen_size, GREEN)])
+                lines.append([(2, lu.name, WHITE), (b, lu.applid, TURQ),
+                              (c, "%dx%d" % lu.screen_size, GREEN)])
         tn = getattr(host, "tn", None)
         sessions = list(getattr(tn, "sessions", None) or [])
         if tn is not None:
+            n = len(sessions)
             lines.append([(0, "TN3270", WHITE),
-                          (13, "PORT %d" % tn.port, GREEN),
-                          (24, "%d SESSION%s" % (len(sessions),
-                                                 "" if len(sessions) == 1
-                                                 else "S"), TURQ)])
+                          (b, "PORT %d" % tn.port, GREEN),
+                          (c, ("%d SESS" % n) if narrow else
+                           "%d SESSION%s" % (n, "" if n == 1 else "S"),
+                           TURQ)])
             for s in sessions:
                 lines.append([(2, s.name, WHITE),
-                              (13, s.applid or "USS", TURQ),
-                              (24, "%dx%d" % s.screen_size, GREEN)])
+                              (b, s.applid or "USS", TURQ),
+                              (c, "%dx%d" % s.screen_size, GREEN)])
         return lines
 
     def _draw_network(self, cv: Canvas, r0: int, c0: int, w: int,
@@ -814,7 +821,8 @@ class NewsApp:
         cv.box(r0, c0, h, w, "NETWORK")
         host = self._host()
         inner = h - 2
-        lines = self._network_lines()
+        narrow = w < MARKETS_W
+        lines = self._network_lines(narrow)
         room = inner - 1                       # the last row: the counters
         if not lines:
             lines = [[(0, "NO LINKS YET", YELLOW)]]
@@ -826,11 +834,12 @@ class NewsApp:
                 cv.put(r0 + 1 + i, c0 + 2 + col, str(text)[:w - 4 - col],
                        sgr)
         if host is not None and (host.frames_in or host.frames_out):
-            cv.put(r0 + inner, c0 + 2,
-                   ("FRAMES IN %s OUT %s  PIUS IN %s OUT %s" % tuple(
-                       "{:,}".format(n) for n in (
-                           host.frames_in, host.frames_out,
-                           host.pius_in, host.pius_out)))[:w - 4], BLUE)
+            n = ["{:,}".format(n) for n in (host.frames_in, host.frames_out,
+                                             host.pius_in, host.pius_out)]
+            text = "FRAMES IN %s OUT %s  PIUS IN %s OUT %s" % tuple(n)
+            if len(text) > w - 4:              # the frames only, then
+                text = "FRAMES IN %s OUT %s" % tuple(n[:2])
+            cv.put(r0 + inner, c0 + 2, text[:w - 4], BLUE)
 
     def _draw_markets(self, cv: Canvas, r0: int, c0: int, h: int,
                       w: int) -> None:
