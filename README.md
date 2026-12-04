@@ -276,13 +276,14 @@ sudo python3 -m snahost -i en6 --cm-address 4000ECA20080 --uss --news
   | France 24 | `https://www.france24.com/en/rss` |
 
 - **On a wide screen** (120 columns or more, such as 27x132), a third
-  panel takes turns every 20 seconds (`"side_secs"`) between
-  **WORLD CLOCKS** and **NETWORK**. WORLD CLOCKS shows the weather's own
-  place first (in its own time zone), then the `"clocks"` cities, with
-  times in yellow by day and blue by night, and today's sunrise, sunset
-  and daylight there. NETWORK shows each PU and the LUs in session (with
-  their application and screen size), the TN3270 port and its
-  connections, and the frame and PIU counts.
+  panel: **WORLD CLOCKS**, the weather's own place first (in its own
+  time zone), then the `"clocks"` cities, with times in yellow by day
+  and blue by night, and today's sunrise, sunset and daylight there.
+  When the boxes are at the side, it goes below the markets, on 80
+  columns too if there's room. `"side": ["clocks", "network"]` has it
+  take turns every 20 seconds (`"side_secs"`) with **NETWORK**: each PU
+  and the LUs in session (with their application and screen size), the
+  TN3270 port and its connections, and the frame and PIU counts.
 
 None of the sources needs an API key. A background thread fetches each one
 on its own schedule (weather every 15 minutes, markets every 5, news every
@@ -356,10 +357,11 @@ home of the IBM mainframe:
 LIVE mode's settings go in `"display"`; these are the defaults. A
 `"rotation"` of just `["dash"]` keeps the dashboard up (moving the boxes
 every `"dash_secs"`), `"crawl_cps": 0` stops the crawl, `"orbit": false`
-keeps the boxes at the top, and `"saver_minutes": 0` turns the screen
-saver off: for a display nobody types on, such as a
-[kiosk3270](https://github.com/thenetworkinglab/kiosk3270) screen, the
-moving boxes keep it from burning in without it going dark.
+keeps the boxes at the top. The screen saver comes on only then: while
+the boxes go round they keep the screen from burning in without it
+going dark, as a display nobody types on (such as a
+[kiosk3270](https://github.com/thenetworkinglab/kiosk3270) screen)
+wants. With `"orbit": false`, `"saver_minutes": 0` turns it off too.
 `"articles": false` (at the top level) fetches no story pages. A site
 that turns its pages away is left alone for the rest of the run after
 one 403 (as paywalled papers send) or three 401s in a row; its stories
@@ -371,7 +373,8 @@ keep the feed's summary.
   "display": {"rotation": ["dash", "wire", "clock"],
               "dash_secs": 60, "clock_secs": 20,
               "type_cps": 60, "wire_pages": 3, "page_hold": 6,
-              "crawl_cps": 6, "side_secs": 20, "orbit": true,
+              "crawl_cps": 6, "side": ["clocks"], "side_secs": 20,
+              "orbit": true,
               "saver_minutes": 20, "saver_move": 15,
               "frame": 0.25}
 }

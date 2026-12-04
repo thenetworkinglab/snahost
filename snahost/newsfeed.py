@@ -79,12 +79,14 @@ DEFAULTS = {
         "dash_secs": 60,           # how long the dashboard stays up
         "clock_secs": 20,          # and the big clock
         "type_cps": 60,            # wire screen typing speed, characters/s
-        "side_secs": 20,           # wide screens: clocks, network, in turn
+        "side": ["clocks"],        # the third panel: "clocks", "network"
+        "side_secs": 20,           # and how long each stays, if more than one
         "orbit": True,             # the boxes move round the screen
         "wire_pages": 3,           # at most this many pages of a story
         "page_hold": 6,            # seconds to read each typed page
         "crawl_cps": 6,            # headline crawl speed; 0 = no crawl
         "saver_minutes": 20,       # LIVE this long untouched: screen saver
+                                   # (none while the boxes go round)
         "saver_move": 15,          # it moves every this many seconds
         "frame": 0.25,             # seconds between animation frames
     },

@@ -21,9 +21,10 @@ random story a few characters at a time, and a big clock.  Each time the
 dashboard comes back, its boxes move one place round the screen,
 clockwise: across the top, down the right side (the headlines two lines
 each beside them), across the bottom, down the left; the title bar goes
-to the bottom for the second half of the round.  Left alone
-long enough it becomes a screen saver: the screen goes dark but for a
-small clock and headline that move every few seconds; Attn wakes it.
+to the bottom for the second half of the round.  With the boxes kept
+at the top instead, left alone long enough it becomes a screen saver:
+the screen goes dark but for a small clock and headline that move every
+few seconds; Attn wakes it.
 Live frames ask for a definite response and the next waits for it, so a
 slow line (SDLC at 9600 bit/s) is never sent more than it can carry.
 """
@@ -58,7 +59,7 @@ WHITE, GREEN, TURQ, YELLOW, RED, BLUE, PINK = (
 WEATHER_W = 34                       # the weather panel's width
 MARKETS_W = 46                       # and the markets', on a wide screen
 WIDE = 120          # this many columns or more: a third panel, which shows
-SIDES = ("clocks", "network")        # these in turn
+SIDES = ("clocks", "network")        # what the third panel can show
 SCENES = ("dash", "wire", "clock")
 ORBIT = ("top", "right", "bottom", "left")    # where the boxes go, in turn
 COLUMN_W = 46                         # the boxes' column at the side (wide)
@@ -358,9 +359,10 @@ class NewsApp:
 
     def _advance(self, now: float) -> None:
         """Move LIVE mode along: the screen saver after saver_minutes
-        untouched, otherwise the next screen in the rotation when this
-        one is done."""
-        idle = float(self.opt("saver_minutes")) * 60
+        untouched (unless the boxes go round, which is enough to keep
+        the screen from burning in), otherwise the next screen in the
+        rotation when this one is done."""
+        idle = 0 if self.opt("orbit") else float(self.opt("saver_minutes")) * 60
         if self.scene != "saver" and idle > 0 and now - self.touched >= idle \
                 and not (self.duplex and self.view is not None):
             log.info("%s: NEWS: screen saver on", self.port.name)
@@ -691,8 +693,14 @@ class NewsApp:
 
     # -- the third panel, on a wide screen ----------------------------------------
     def _side(self, now: float) -> str:
+        """The third panel's turn: one of the "side" list (the network
+        is left out by default: not much use on a news screen)."""
+        want = self.opt("side")
+        if isinstance(want, str):
+            want = [want]
+        sides = [s for s in (want or []) if s in SIDES] or ["clocks"]
         secs = max(1.0, float(self.opt("side_secs")))
-        return SIDES[int(now // secs) % len(SIDES)]
+        return sides[int(now // secs) % len(sides)]
 
     def _draw_side(self, cv: Canvas, now: float, r0: int, c0: int, h: int,
                    w: int) -> None:

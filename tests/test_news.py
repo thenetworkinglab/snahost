@@ -405,8 +405,8 @@ class ArticleTests(unittest.TestCase):
 
 
 class WideScreenTests(unittest.TestCase):
-    """27x132: a third panel beside the weather and markets, taking turns
-    between world clocks and the network."""
+    """27x132: a third panel beside the weather and markets: world
+    clocks, or (if asked for) taking turns with the network."""
 
     def draw(self, now, host=None, cols=132, **display):
         from types import SimpleNamespace as NS
@@ -444,7 +444,8 @@ class WideScreenTests(unittest.TestCase):
         self.assertNotIn("NETWORK", top)
 
     def test_network_takes_its_turn(self):
-        rows = self.draw(25.0, host=self.fake_host(), side_secs=20)
+        rows = self.draw(25.0, host=self.fake_host(), side_secs=20,
+                         side=["clocks", "network"])
         top = "\n".join(rows[2:11])
         self.assertIn("NETWORK", top)
         self.assertNotIn("WORLD CLOCKS", top)
@@ -454,6 +455,14 @@ class WideScreenTests(unittest.TestCase):
         self.assertRegex(top, r"TN3270 +PORT 2323 +1 SESSION ")
         self.assertRegex(top, r"TN1 +NEWS +27x132")
         self.assertIn("FRAMES IN 1,204 OUT 3,377  PIUS IN 88 OUT 91", top)
+
+    def test_no_network_unless_asked_for(self):
+        rows = self.draw(25.0, host=self.fake_host(), side_secs=20)
+        top = "\n".join(rows[2:11])
+        self.assertIn("WORLD CLOCKS", top)
+        self.assertNotIn("NETWORK", top)
+        rows = self.draw(5.0, host=self.fake_host(), side="network")
+        self.assertIn("NETWORK", "\n".join(rows[2:11]))
 
     def test_eighty_columns_have_no_third_panel(self):
         rows = self.draw(5.0, cols=80)
@@ -630,7 +639,8 @@ class LiveScreenTests(ScreenTests):
         self.assertEqual(rig.pc.violations, [])
 
     def test_screen_saver_and_waking_it(self):
-        rig, app = self.live_rig(saver_minutes=0.01, saver_move=1)
+        rig, app = self.live_rig(saver_minutes=0.01, saver_move=1,
+                                 orbit=False)
         rig.advance(1.0)
         self.assertEqual(app.scene, "saver")
         screen = rig.pc.screens[-1]
@@ -652,6 +662,13 @@ class LiveScreenTests(ScreenTests):
         self.assertIn(TITLE, rig.pc.screens[-1])
         self.assertTrue(rig.pc.host_may_send)
         self.assertEqual(rig.pc.violations, [])
+
+    def test_no_screen_saver_while_the_boxes_go_round(self):
+        rig, app = self.live_rig(saver_minutes=0.01, saver_move=1)
+        for _ in range(5):
+            rig.advance(1.0)
+            self.assertNotEqual(app.scene, "saver")
+        self.assertIn(TITLE, rig.pc.screens[-1])
 
     def test_the_boxes_go_round_each_time_the_dashboard_comes_back(self):
         rig, app = self.live_rig(rotation=["dash"], dash_secs=2)

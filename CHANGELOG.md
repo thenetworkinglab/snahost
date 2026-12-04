@@ -13,8 +13,9 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   (stacked, with the headlines two lines each beside them), bottom,
   left. The title bar and crawl go to the bottom, and the status line to
   the right, for the second half of the round. `"orbit": false` keeps
-  them at the top. At the side, the world clocks or network box goes
-  below the markets on 80 columns too, when there's room.
+  them at the top. At the side, the world clocks go below the markets,
+  on 80 columns too when there's room.
+
 - **SDLC, tested:** OS/2 1.3 EE Communications Manager on a PS/2 Model
   55SX with an IBM Multiprotocol Adapter/A reaches snahost over SDLC,
   through a Cisco AS2511-RJ's DLSw+ local switching. snahost needed no
@@ -47,6 +48,12 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
 ### Changed
 
+- **No screen saver while NEWS's boxes go round**: moving them is enough
+  to keep the screen from burning in. With `"orbit": false` the screen
+  saver works as before.
+- **NEWS's third panel is the world clocks only**; the NETWORK box is
+  not much use on a news screen. `"side": ["clocks", "network"]` brings
+  back the two taking turns.
 - **NEWS live updates are paced:** each frame sends only the rows that
   changed and asks for a definite response, and the next waits for it,
   so a slow SDLC line is never sent more than it can carry. The `===>`
