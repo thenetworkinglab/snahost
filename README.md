@@ -284,10 +284,21 @@ sudo python3 -m snahost -i en6 --cm-address 4000ECA20080 --uss --news
   take turns every 20 seconds (`"side_secs"`) with **NETWORK**: each PU
   and the LUs in session (with their application and screen size), the
   TN3270 port and its connections, and the frame and PIU counts.
+- **Bluesky and Mastodon posts** from the accounts in `"social"`:
+  `@name.example` for Bluesky, `@name@server` for Mastodon. No account
+  or login is needed: both have public APIs for public posts. Each
+  account gives its own posts (not reposts, boosts or replies) and at
+  most its 15 newest, and the headlines pane takes turns between
+  **HEADLINES** and **POSTS**, two lines each, each time the dashboard
+  comes back. Posts are numbered after the headlines, so typing a
+  post's number shows the whole post. A Mastodon post behind a content
+  warning shows only the warning, and Bluesky posts labelled as adult
+  or graphic are left out. With the keyboard, PF8 pages from the
+  headlines on to the posts.
 
 None of the sources needs an API key. A background thread fetches each one
-on its own schedule (weather every 15 minutes, markets every 5, news every
-10) with `curl`, run as the user who ran sudo, never as root. The SNA
+on its own schedule (weather every 15 minutes, markets every 5, news and
+posts every 10) with `curl`, run as the user who ran sudo, never as root. The SNA
 side never waits for the internet. A source that fails keeps showing its
 last data, marked STALE.
 
@@ -349,7 +360,8 @@ home of the IBM mainframe:
   "names": {"^GSPTSE": "TSX"},
   "feeds": [["BBC", "https://feeds.bbci.co.uk/news/world/rss.xml"],
             ["NPR", "https://feeds.npr.org/1001/rss.xml"]],
-  "refresh": {"weather": 900, "markets": 300, "news": 600},
+  "social": ["@bsky.app", "@Mastodon@mastodon.social"],
+  "refresh": {"weather": 900, "markets": 300, "news": 600, "social": 600},
   "clocks": [["LONDON", "Europe/London"], ["TOKYO", "Asia/Tokyo"]]
 }
 ```

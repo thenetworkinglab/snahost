@@ -65,11 +65,77 @@ ARTICLE = ("""<html><head><meta charset="utf-8"><title>T</title>
 </body></html>""").encode()
 
 
-def fake_fetch(fail=()):
+# Bluesky's public author feed: a post, a repost, a reply, a labelled
+# post, a picture alone, and an older post
+BSKY = json.dumps({"feed": [
+    {"post": {"uri": "at://did:plc:x/app.bsky.feed.post/3abc",
+              "author": {"handle": "news.example"},
+              "record": {"text": "Launch moved to Friday \U0001F680\n\n"
+                                 "Weather at the pad.",
+                         "createdAt": "2026-11-28T22:00:00.000Z"}}},
+    {"post": {"uri": "at://did:plc:y/app.bsky.feed.post/3rep",
+              "author": {"handle": "someone.else"},
+              "record": {"text": "Not theirs", "createdAt":
+                         "2026-11-28T23:00:00Z"}},
+     "reason": {"$type": "app.bsky.feed.defs#reasonRepost"}},
+    {"post": {"uri": "at://did:plc:x/app.bsky.feed.post/3rpl",
+              "author": {"handle": "news.example"},
+              "record": {"text": "A reply", "reply": {},
+                         "createdAt": "2026-11-28T23:00:00Z"}}},
+    {"post": {"uri": "at://did:plc:x/app.bsky.feed.post/3lab",
+              "author": {"handle": "news.example"},
+              "labels": [{"val": "graphic-media"}],
+              "record": {"text": "Labelled", "createdAt":
+                         "2026-11-28T23:00:00Z"}}},
+    {"post": {"uri": "at://did:plc:x/app.bsky.feed.post/3pic",
+              "author": {"handle": "news.example"},
+              "record": {"text": "", "createdAt": "2026-11-28T23:00:00Z"}}},
+    {"post": {"uri": "at://did:plc:x/app.bsky.feed.post/3old",
+              "author": {"handle": "news.example"},
+              "record": {"text": "Older post",
+                         "createdAt": "2026-11-26T10:00:00Z"}}}]}).encode()
+
+# a Mastodon server's statuses: a post with a hashtag, a mention and a
+# link, one behind a content warning, a boost, and a reply
+MASTO = json.dumps([
+    {"created_at": "2026-11-28T21:30:00.000Z", "visibility": "public",
+     "url": "https://social.example/@desk/1", "spoiler_text": "",
+     "reblog": None, "in_reply_to_id": None,
+     "content": '<p>New <a href="https://social.example/tags/Release" '
+                'class="mention hashtag">#<span>Release</span></a> with '
+                '<span class="h-card"><a href="https://x.example/@ann" '
+                'class="u-url mention">@<span>ann</span></a></span>:</p>'
+                '<p>See <a href="https://example.net/a/very/long/path">'
+                '<span class="invisible">https://</span><span '
+                'class="ellipsis">example.net/a/very/lo</span><span '
+                'class="invisible">ng/path</span></a></p>'},
+    {"created_at": "2026-11-28T20:00:00.000Z", "visibility": "public",
+     "url": "https://social.example/@desk/2", "spoiler_text": "Spoilers",
+     "reblog": None, "in_reply_to_id": None, "content": "<p>Hidden</p>"},
+    {"created_at": "2026-11-28T23:00:00.000Z", "visibility": "public",
+     "url": "https://social.example/@desk/3", "spoiler_text": "",
+     "reblog": {"id": "9"}, "in_reply_to_id": None, "content": ""},
+    {"created_at": "2026-11-28T23:00:00.000Z", "visibility": "public",
+     "url": "https://social.example/@desk/4", "spoiler_text": "",
+     "reblog": None, "in_reply_to_id": "1", "content": "<p>Reply</p>"},
+]).encode()
+
+SOCIAL = ["@news.example", "@desk@social.example"]
+
+
+def fake_fetch(fail=(), seen=None):
     def fetch(url):
+        if seen is not None:
+            seen.append(url)
         for bad in fail:
             if bad in url:
                 raise OSError("unreachable")
+        if "public.api.bsky.app" in url:
+            return BSKY
+        if "/api/v1/accounts/lookup" in url:
+            return b'{"id": "42", "acct": "desk"}'
+        if "/api/v1/accounts/42/statuses" in url:
+            return MASTO
         if "example.com/1" in url:
             return ARTICLE
         if "example.com/2" in url:
@@ -87,9 +153,79 @@ def fake_fetch(fail=()):
 def service(fail=(), **cfg):
     s = newsfeed.NewsService(dict(newsfeed.DEFAULTS, **cfg),
                              fetch=fake_fetch(fail), clock=lambda: 1000.0)
-    for kind in ("weather", "markets", "news"):
+    for kind in ("weather", "markets", "news", "social"):
         s.refresh(kind)
     return s
+
+
+class SocialTests(unittest.TestCase):
+    """Bluesky and Mastodon posts, from their public APIs."""
+
+    def test_names(self):
+        acct = newsfeed.social_account
+        self.assertEqual(acct("@News.Example"), ("bsky", "news.example", ""))
+        self.assertEqual(acct("did:plc:abc123"), ("bsky", "did:plc:abc123", ""))
+        self.assertEqual(acct("@desk@Social.Example"),
+                         ("masto", "desk", "social.example"))
+        for bad in ("@nodot", "@two words", "@a@nodot", "@a@b@c.example",
+                    "@x@did:plc:abc", "@x/../y.example"):
+            with self.assertRaises(ValueError, msg=bad):
+                acct(bad)
+
+    def test_bluesky(self):
+        posts = newsfeed.parse_bluesky(BSKY, "news.example")
+        self.assertEqual([p.summary for p in posts],
+                         ["Launch moved to Friday\n\nWeather at the pad.",
+                          "Older post"])
+        p = posts[0]
+        self.assertEqual((p.source, p.title, p.kind),
+                         ("BSKY", "@news.example", "post"))
+        self.assertEqual(p.link,
+                         "https://bsky.app/profile/news.example/post/3abc")
+        self.assertEqual(time.strftime("%Y-%m-%d %H:%M",
+                                       time.gmtime(p.when)),
+                         "2026-11-28 22:00")
+        self.assertIn("filter=posts_no_replies",
+                      newsfeed.bluesky_url("news.example"))
+
+    def test_mastodon(self):
+        posts = newsfeed.parse_mastodon(MASTO, "@desk@social.example")
+        self.assertEqual([p.summary for p in posts], [
+            "New #Release with @ann:\n\nSee example.net/a/very/lo...",
+            "CW: Spoilers"])
+        self.assertEqual((posts[0].source, posts[0].title, posts[0].link),
+                         ("MASTO", "@desk@social.example",
+                          "https://social.example/@desk/1"))
+
+    def test_the_service(self):
+        seen = []
+        svc = newsfeed.NewsService(
+            dict(newsfeed.DEFAULTS, social=SOCIAL + ["not a name"]),
+            fetch=fake_fetch(seen=seen), clock=lambda: 1000.0)
+        with self.assertLogs("snahost", "INFO") as logs:
+            svc.refresh("social")
+        self.assertIn("not a name", "\n".join(logs.output))
+        posts = svc.social.data
+        self.assertEqual([p.summary[:12] for p in posts],      # newest first
+                         ["Launch moved", "New #Release", "CW: Spoilers",
+                          "Older post"])
+        self.assertEqual(svc.social.error, "")
+        svc.refresh("social")
+        self.assertEqual(sum("lookup" in u for u in seen), 1)  # looked up once
+        svc.want_article(posts[0])                 # no web pages for posts
+        self.assertEqual(svc.article_queue, [])
+
+    def test_one_account_failing_leaves_the_others(self):
+        svc = service(fail=("bsky",), social=SOCIAL)
+        self.assertEqual({p.source for p in svc.social.data}, {"MASTO"})
+        self.assertEqual(svc.social.error, "")
+        svc = service(fail=("bsky", "social.example"), social=SOCIAL)
+        self.assertIn("unreachable", svc.social.error)
+
+    def test_none(self):
+        svc = service()
+        self.assertEqual(svc.social.data, [])
+        self.assertEqual(svc.social.error, "")
 
 
 class ParseTests(unittest.TestCase):
@@ -144,7 +280,7 @@ class ServiceTests(unittest.TestCase):
         times = [x.when for x in s.news.data]
         self.assertEqual(times, sorted(times, reverse=True))
         self.assertEqual(s.news.data[0].source, "HN")      # 21:00, the newest
-        self.assertEqual(s.version, 3)
+        self.assertEqual(s.version, 4)         # weather, markets, news, social
 
     def test_a_busy_feed_is_capped(self):
         s = service(per_feed=1)
@@ -636,6 +772,38 @@ class LiveScreenTests(ScreenTests):
         rig.pc.press(0xC7)                          # PF19: back
         rig.pump()
         self.assertIn("PAGE 1/", rig.pc.screens[-1])
+        self.assertEqual(rig.pc.violations, [])
+
+    def test_posts_take_turns_with_the_headlines(self):
+        svc = service(social=SOCIAL,
+                      display=quick(rotation=["dash"], dash_secs=2))
+        rig = self.connect(svc)
+        app = self.app(rig)
+        n = len(svc.news.data)
+        screens = []
+        for _ in range(4):
+            rig.advance(2.25)
+            screens.append(rig.pc.screens[-1])
+        posts, news = screens[0], screens[1]
+        self.assertIn("POSTS: @news.example @desk", posts)
+        self.assertNotIn("@desk@", posts)                 # short on the pane
+        self.assertRegex(posts, r"%d BSKY +@news\.example  Launch "
+                         % (n + 1))
+        self.assertIn("moved to Friday Weather at the pad.", posts)
+        self.assertIn("MASTO", posts)
+        self.assertIn("HEADLINES", news)
+        self.assertNotIn("POSTS:", news)
+        self.assertIn("POSTS:", screens[2])
+        # with the keyboard: a post by its number
+        self.attn(rig)
+        rig.pc.type_enter(str(n + 1), field_addr=INPUT)
+        rig.pump()
+        story = rig.pc.screens[-1]
+        self.assertIn("POST %d OF %d: BSKY" % (n + 1, n + 4), story)
+        self.assertIn("Weather at the pad.", story)
+        self.assertIn("bsky.app/profile/news.example/post/3abc", story)
+        self.assertEqual(svc.article_queue.count(
+            "https://bsky.app/profile/news.example/post/3abc"), 0)
         self.assertEqual(rig.pc.violations, [])
 
     def test_screen_saver_and_waking_it(self):

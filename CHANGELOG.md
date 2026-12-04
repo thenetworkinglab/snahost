@@ -7,6 +7,13 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
 ### Added
 
+- **Bluesky and Mastodon posts in NEWS**, with no account or login:
+  `"social": ["@name.example", "@name@server"]` in `news.json`. The
+  headlines pane takes turns between the headlines and the posts each
+  time the dashboard comes back; a post's number shows all of it.
+  Reposts, boosts and replies are left out, a content warning shows
+  instead of its post, and Bluesky posts labelled adult or graphic are
+  skipped.
 - **NEWS's boxes go round the screen**, so no part of a screen left on
   LIVE keeps the same picture. Each time the dashboard comes back, the
   weather, markets and third panel move one place clockwise: top, right

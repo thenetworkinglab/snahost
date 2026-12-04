@@ -351,11 +351,25 @@ class NewsApp:
             self.orbit_i = (self.orbit_i + 1) % len(ORBIT)
             log.debug("%s: NEWS: boxes to the %s", self.port.name,
                       ORBIT[self.orbit_i])
+        if name == "dash" and move:
+            self._turn_pane(now)
         if name == "dash" and self.scene != "dash":
             self.crawl_t0 = now
         self.scene, self.scene_at = name, now
         if name != "wire":
             self.wire = None
+
+    def _turn_pane(self, now: float) -> None:
+        """Headlines and posts take turns in the pane: the first page of
+        the other each time the dashboard comes back (unless someone has
+        just been paging on a TN3270 screen)."""
+        pages = self._page_list()
+        posts = [k for k, p in enumerate(pages) if p[2] == "post"]
+        if not posts or (self.duplex and now - self.touched
+                         < float(self.opt("dash_secs"))):
+            return
+        on_posts = pages[min(self.page, len(pages) - 1)][2] == "post"
+        self.page = 0 if on_posts else posts[0]
 
     def _advance(self, now: float) -> None:
         """Move LIVE mode along: the screen saver after saver_minutes
@@ -420,7 +434,7 @@ class NewsApp:
     def _pick_wire(self, now: float) -> bool:
         """Choose a story for the wire: one whose full text is in, if any,
         not shown lately; lay it out in pages."""
-        stories = self._stories()
+        stories = self._headlines()
         if not stories:
             return False
         idx = list(range(len(stories)))
@@ -512,7 +526,7 @@ class NewsApp:
         wx = self._weather_line()
         if wx:
             out.append((wx, BLUE))
-        stories = self._stories()
+        stories = self._headlines()
         if stories:
             s = stories[self.saver_story % len(stories)]
             out.append(((s.source + ": " + s.title)[:min(60, self.cols - 2)],
@@ -520,7 +534,7 @@ class NewsApp:
         return out
 
     def _move_saver(self) -> None:
-        stories = self._stories()
+        stories = self._headlines()
         if stories:
             self.saver_story = self.rng.randrange(len(stories))
         lines = self._saver_lines()
@@ -536,7 +550,7 @@ class NewsApp:
     # -- the headline crawl ------------------------------------------------------------
     def _draw_crawl(self, cv: Canvas, now: float, row: int) -> None:
         cps = float(self.opt("crawl_cps"))
-        stories = self._stories()
+        stories = self._headlines()
         if cps <= 0 or not stories:
             return
         tape: List[Tuple[str, str]] = []
@@ -559,18 +573,35 @@ class NewsApp:
             col += len(piece)
 
     # -- drawing ------------------------------------------------------------------
-    def _stories(self) -> List[Story]:
+    def _headlines(self) -> List[Story]:
         return list(self.service.news.data or [])
+
+    def _posts(self) -> List[Story]:
+        return list(self.service.social.data or [])
+
+    def _stories(self) -> List[Story]:
+        """Everything with a number: the headlines, then the posts."""
+        return self._headlines() + self._posts()
 
     def _news_rows(self) -> int:
         """Stories on a page of headlines."""
         _, _, (_, _, h, _), two = self._dash_layout()
         return max(1, (h - 2) // (2 if two else 1))
 
-    def _pages(self) -> int:
-        n = len(self._stories())
+    def _page_list(self) -> List[Tuple[int, int, str]]:
+        """The pane's pages: (first story's index, how many, "news" or
+        "post"), the headlines' pages first; posts take two lines each."""
+        nh, np_ = len(self._headlines()), len(self._posts())
         per = self._news_rows()
-        return max(1, (n + per - 1) // per)
+        _, _, (_, _, h, _), _ = self._dash_layout()
+        pp = max(1, (h - 2) // 2)
+        pages = [(k, min(per, nh - k), "news") for k in range(0, nh, per)]
+        pages = pages or [(0, 0, "news")]
+        return pages + [(nh + k, min(pp, np_ - k), "post")
+                        for k in range(0, np_, pp)]
+
+    def _pages(self) -> int:
+        return len(self._page_list())
 
     def _panel_h(self) -> int:
         quotes = self.service.markets.data or []
@@ -875,11 +906,14 @@ class NewsApp:
 
     def _draw_news(self, cv: Canvas, rect, two: bool) -> None:
         """The headlines: one line each, or two beside a column of boxes."""
+        pages = self._page_list()
+        self.page = min(self.page, len(pages) - 1)
+        first, count, kind = pages[self.page]
+        if kind == "post":
+            return self._draw_posts(cv, rect, first, count)
         sec = self.service.news
         top, c0, h, w = rect
-        stories = self._stories()
-        per = self._news_rows()
-        self.page = min(self.page, self._pages() - 1)
+        stories = self._headlines()
         sources = " ".join(dict.fromkeys(s.source for s in stories))
         right = "PAGE %d/%d" % (self.page + 1, self._pages())
         if self._stale(sec):
@@ -892,11 +926,10 @@ class NewsApp:
                    if sec.error else "LOADING...",
                    RED if sec.error else YELLOW)
             return
-        first = self.page * per
-        for i, s in enumerate(stories[first:first + per]):
+        for i, s in enumerate(stories[first:first + count]):
             r = top + 1 + i * (2 if two else 1)
             n = first + i + 1
-            cv.put(r, c0 + 2, "%2d" % n, YELLOW)
+            cv.right(r, c0 + 4, str(n), YELLOW)
             cv.put(r, c0 + 5, s.source[:6], TURQ)
             when = self._when(s.when)
             width = w - 13 - len(when) - 3
@@ -910,6 +943,39 @@ class NewsApp:
             else:
                 cv.put(r, c0 + 12, s.title[:width], GREEN)
             cv.right(r, c0 + w - 2, when, BLUE)
+
+    def _draw_posts(self, cv: Canvas, rect, first: int, count: int) -> None:
+        """Bluesky and Mastodon posts, two lines each: who, then what."""
+        sec = self.service.social
+        top, c0, h, w = rect
+        posts = self._stories()[first:first + count]
+        who = " ".join(dict.fromkeys(self._short(s.title)
+                                     for s in self._posts()))
+        right = "PAGE %d/%d" % (self.page + 1, self._pages())
+        if self._stale(sec):
+            right = "STALE  " + right
+        cv.box(top, c0, h, w, "POSTS: " + who, right,
+               right_sgr=RED if sec.stale else TURQ)
+        c2 = c0 + (12 if w >= 60 else 5)
+        for i, s in enumerate(posts):
+            r = top + 1 + i * 2
+            cv.right(r, c0 + 4, str(first + i + 1), YELLOW)
+            cv.put(r, c0 + 5, s.source[:6], TURQ)
+            when = self._when(s.when)
+            name = self._short(s.title)
+            line1, line2 = two_lines(
+                name + "  " + s.summary.replace("\n\n", " "),
+                w - 13 - len(when) - 3, c0 + w - 2 - c2)
+            cv.put(r, c0 + 12, line1, GREEN)
+            cv.put(r, c0 + 12, line1[:len(name)], WHITE)
+            cv.put(r + 1, c2, line2, GREEN)
+            cv.right(r, c0 + w - 2, when, BLUE)
+
+    @staticmethod
+    def _short(handle: str) -> str:
+        """@name for @name@server (Mastodon), on the dashboard."""
+        at = handle.find("@", 1)
+        return handle[:at] if at > 0 else handle
 
     def _when(self, t: Optional[float]) -> str:
         if not t:
@@ -945,9 +1011,9 @@ class NewsApp:
         right = self._when(s.when)
         if pages > 1:
             right = "PAGE %d/%d  %s" % (self.story_page + 1, pages, right)
-        cv.box(2, 0, h, w, "STORY %d OF %d: %s" % (self.view + 1,
-                                                   len(stories), s.source),
-               right)
+        cv.box(2, 0, h, w, "%s %d OF %d: %s" % (
+            "POST" if s.kind == "post" else "STORY", self.view + 1,
+            len(stories), s.source), right)
         r = 4
         for line in title:
             cv.put(r, 2, line, WHITE)

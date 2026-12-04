@@ -7,13 +7,16 @@ Sources, none of which needs an API key:
     weather   Open-Meteo                https://open-meteo.com/
     markets   Yahoo Finance chart API   (unofficial, delayed quotes)
     news      any RSS 2.0 or Atom feeds
+    social    Bluesky's public API, and Mastodon servers' (public posts,
+              no account needed)
 
 The pages are fetched with curl run as the user who ran sudo, never as
 root.  Settings come from ~/.config/snahost/news.json (that user's home):
 
     {"location": {"name": "Toronto", "lat": 43.65, "lon": -79.38},
      "tickers": ["IBM", "^GSPTSE"],
-     "feeds": [["NPR", "https://feeds.npr.org/1001/rss.xml"]]}
+     "feeds": [["NPR", "https://feeds.npr.org/1001/rss.xml"]],
+     "social": ["@bsky.app", "@Mastodon@mastodon.social"]}
 
 Anything left out keeps its default.  A source that fails keeps its last
 data, marked stale.
@@ -58,7 +61,10 @@ DEFAULTS = {
               ["GUARD", "https://www.theguardian.com/world/rss"],
               ["NPR", "https://feeds.npr.org/1001/rss.xml"],
               ["HN", "https://hnrss.org/frontpage"]],
-    "refresh": {"weather": 900, "markets": 300, "news": 600},
+    # Bluesky (@name.example) and Mastodon (@name@server) accounts whose
+    # posts take turns with the headlines; none by default
+    "social": [],
+    "refresh": {"weather": 900, "markets": 300, "news": 600, "social": 600},
     "stories": 60,
     # world clocks on a wide screen, after the weather's own place
     "clocks": [["LONDON", "Europe/London"],
@@ -174,6 +180,9 @@ class Story:
     summary: str = ""
     link: str = ""
     when: Optional[float] = None       # seconds since the epoch
+    # "news", or "post": then source is BSKY or MASTO, title the
+    # @handle and summary the post's text
+    kind: str = "news"
 
 
 @dataclass
@@ -402,6 +411,113 @@ def extract_article(body: bytes) -> str:
     return text if len(text) >= 200 else ""
 
 
+# -- Bluesky and Mastodon ------------------------------------------------------
+BSKY_API = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed"
+_BSKY_HANDLE = re.compile(r"^(did:[a-z]+:[A-Za-z0-9._:%-]+|"
+                          r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+                          r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)$")
+_MASTO_USER = re.compile(r"^[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*$")
+# Bluesky's own labels for posts not to put on a shared screen
+BSKY_HIDE = {"porn", "sexual", "nudity", "graphic-media", "gore", "!hide"}
+
+
+def social_account(name: str) -> Tuple[str, str, str]:
+    """("bsky", handle, "") or ("masto", user, server) for "@name.example"
+    or "@name@server"; ValueError if it is neither."""
+    n = str(name).strip().lstrip("@")
+    if "@" in n:
+        user, _, server = n.partition("@")
+        if _MASTO_USER.match(user) and _BSKY_HANDLE.match(server) \
+                and not server.startswith("did:"):
+            return "masto", user, server.lower()
+    elif _BSKY_HANDLE.match(n):
+        return "bsky", n if n.startswith("did:") else n.lower(), ""
+    raise ValueError("not a Bluesky or Mastodon name: %r" % name)
+
+
+def bluesky_url(handle: str, n: int = 30) -> str:
+    return BSKY_API + "?" + urllib.parse.urlencode(
+        {"actor": handle, "limit": n, "filter": "posts_no_replies"})
+
+
+def _paras(lines) -> str:
+    """Paragraphs of a post, made plain, a blank line between."""
+    return "\n\n".join(t for t in (clean_text(x) for x in lines) if t)
+
+
+def parse_bluesky(body: bytes, handle: str) -> List[Story]:
+    """An author feed: their own posts, not reposts, replies or posts
+    labelled as adult or graphic."""
+    out = []
+    for item in json.loads(body).get("feed", []):
+        if item.get("reason"):                       # a repost
+            continue
+        post = item.get("post") or {}
+        rec = post.get("record") or {}
+        if "reply" in rec:
+            continue
+        if {lab.get("val") for lab in post.get("labels") or []} & BSKY_HIDE:
+            continue
+        text = _paras(str(rec.get("text") or "").split("\n"))
+        if not text:
+            continue                                 # a picture alone
+        who = (post.get("author") or {}).get("handle") or handle
+        rkey = str(post.get("uri", "")).rsplit("/", 1)[-1]
+        out.append(Story(source="BSKY", title="@" + who, summary=text,
+                         link="https://bsky.app/profile/%s/post/%s"
+                              % (who, rkey) if rkey else "",
+                         when=_when(rec.get("createdAt")
+                                    or post.get("indexedAt")),
+                         kind="post"))
+    return out
+
+
+def mastodon_lookup_url(user: str, server: str) -> str:
+    return "https://%s/api/v1/accounts/lookup?%s" % (
+        server, urllib.parse.urlencode({"acct": user}))
+
+
+def mastodon_url(server: str, account_id: str, n: int = 20) -> str:
+    return "https://%s/api/v1/accounts/%s/statuses?%s" % (
+        server, urllib.parse.quote(account_id, safe=""),
+        urllib.parse.urlencode({"exclude_replies": "true",
+                                "exclude_reblogs": "true", "limit": n}))
+
+
+_INVISIBLE = re.compile(r'<span class="invisible">.*?</span>', re.S)
+_ELLIPSIS = re.compile(r'<span class="ellipsis">(.*?)</span>', re.S)
+_INLINE = re.compile(r"</?(?:a|span)\b[^>]*>", re.I)
+_BREAK = re.compile(r"<br\s*/?>|</p>", re.I)
+
+
+def masto_text(content: str) -> str:
+    """A status's HTML as plain paragraphs: links as Mastodon shows
+    them (cut short with ...), hashtags and mentions kept whole."""
+    s = _INVISIBLE.sub("", content or "")
+    s = _ELLIPSIS.sub(lambda m: m.group(1) + "...", s)
+    s = _INLINE.sub("", s)
+    return _paras(_BREAK.sub("\n", s).split("\n"))
+
+
+def parse_mastodon(body: bytes, handle: str) -> List[Story]:
+    """An account's statuses: public, its own, not replies (a thread's
+    later posts included) or boosts.  A post behind a content warning
+    shows the warning only."""
+    out = []
+    for st in json.loads(body):
+        if st.get("reblog") or st.get("in_reply_to_id") \
+                or st.get("visibility", "public") != "public":
+            continue
+        cw = clean_text(st.get("spoiler_text"))
+        text = ("CW: " + cw) if cw else masto_text(st.get("content", ""))
+        if not text:
+            continue
+        out.append(Story(source="MASTO", title=handle, summary=text,
+                         link=str(st.get("url") or ""),
+                         when=_when(st.get("created_at")), kind="post"))
+    return out
+
+
 # -- fetching ----------------------------------------------------------------
 def site(link: str) -> str:
     """The host a link points at, lower case."""
@@ -468,9 +584,12 @@ class NewsService:
         self.cfg = cfg or load_config()
         self.fetch, self.clock = fetch, clock
         self.weather, self.markets, self.news = Section(), Section(), Section()
+        self.social = Section()              # Bluesky and Mastodon posts
+        self.masto_ids: Dict[Tuple[str, str], str] = {}   # (user, server)
         self.version = 0
         self.lock = threading.Lock()
-        self.due = {"weather": 0.0, "markets": 0.0, "news": 0.0}
+        self.due = {"weather": 0.0, "markets": 0.0, "news": 0.0,
+                    "social": 0.0}
         self.wake = threading.Event()
         self.stopping = False
         self.thread: Optional[threading.Thread] = None
@@ -502,7 +621,8 @@ class NewsService:
     def want_article(self, story: Story) -> None:
         """Fetch this story's page next (it is about to be shown)."""
         link = story.link
-        if not self.cfg.get("articles") or not self._wanted(link):
+        if story.kind != "news" or not self.cfg.get("articles") \
+                or not self._wanted(link):
             return
         with self.lock:
             if link in self.article_queue:
@@ -614,6 +734,48 @@ class NewsService:
         stories = [st for f in per_feed for st in f[:cap]]
         stories.sort(key=lambda st: -(st.when or 0))
         return stories[:int(self.cfg.get("stories", 60))]
+
+    def _get_social(self) -> List[Story]:
+        names = self.cfg.get("social") or []
+        if isinstance(names, str):
+            names = [names]
+        cap = int(self.cfg.get("per_feed", 15))
+        posts, errors, tried = [], [], 0
+        for name in names:
+            try:
+                net, user, server = social_account(name)
+            except ValueError as e:
+                errors.append(str(e))
+                continue
+            tried += 1
+            try:
+                if net == "bsky":
+                    got = parse_bluesky(self.fetch(bluesky_url(user)), user)
+                else:
+                    got = parse_mastodon(self.fetch(mastodon_url(
+                        server, self._masto_id(user, server))),
+                        "@%s@%s" % (user, server))
+            except Exception as e:                   # noqa: BLE001
+                errors.append("@%s: %s" % (name.lstrip("@"),
+                                           str(e).splitlines()[0][:80]
+                                           if str(e) else repr(e)))
+                continue
+            got.sort(key=lambda p: -(p.when or 0))
+            posts += got[:cap]
+        if errors:
+            log.info("news: social: %s", "; ".join(errors))
+        if tried and not posts and errors:
+            raise OSError("; ".join(errors))
+        posts.sort(key=lambda p: -(p.when or 0))
+        return posts[:int(self.cfg.get("stories", 60))]
+
+    def _masto_id(self, user: str, server: str) -> str:
+        """A Mastodon account's id on its server, looked up once."""
+        key = (user.lower(), server)
+        if key not in self.masto_ids:
+            got = json.loads(self.fetch(mastodon_lookup_url(user, server)))
+            self.masto_ids[key] = str(got["id"])
+        return self.masto_ids[key]
 
     # -- the thread ------------------------------------------------------------
     def start(self) -> None:
