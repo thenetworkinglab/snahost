@@ -91,6 +91,7 @@ DEFAULTS = {
         "wire_pages": 3,           # at most this many pages of a story
         "page_hold": 6,            # seconds to read each typed page
         "crawl_cps": 6,            # headline crawl speed; 0 = no crawl
+        "post_lines": 6,           # at most this many lines for a post
         "saver_minutes": 20,       # LIVE this long untouched: screen saver
                                    # (none while the boxes go round)
         "saver_move": 15,          # it moves every this many seconds

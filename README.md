@@ -289,8 +289,9 @@ sudo python3 -m snahost -i en6 --cm-address 4000ECA20080 --uss --news
   or login is needed: both have public APIs for public posts. Each
   account gives its own posts (not reposts, boosts or replies) and at
   most its 15 newest, and the headlines pane takes turns between
-  **HEADLINES** and **POSTS**, two lines each, each time the dashboard
-  comes back. Posts are numbered after the headlines, so typing a
+  **HEADLINES** and **POSTS** each time the dashboard comes back. A post
+  takes as many lines as its text needs, up to 6 (`"post_lines"` in
+  `"display"`), and a page holds as many as fit. Posts are numbered after the headlines, so typing a
   post's number shows the whole post. A Mastodon post behind a content
   warning shows only the warning, and Bluesky posts labelled as adult
   or graphic are left out. With the keyboard, PF8 pages from the
@@ -385,7 +386,8 @@ keep the feed's summary.
   "display": {"rotation": ["dash", "wire", "clock"],
               "dash_secs": 60, "clock_secs": 20,
               "type_cps": 60, "wire_pages": 3, "page_hold": 6,
-              "crawl_cps": 6, "side": ["clocks"], "side_secs": 20,
+              "crawl_cps": 6, "post_lines": 6,
+              "side": ["clocks"], "side_secs": 20,
               "orbit": true,
               "saver_minutes": 20, "saver_move": 15,
               "frame": 0.25}

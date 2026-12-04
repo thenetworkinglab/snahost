@@ -142,18 +142,31 @@ def money(x: float) -> str:
     return "{:,.2f}".format(x)
 
 
+def wrap_lines(text: str, w1: int, w2: int, n: int) -> List[str]:
+    """text in at most n lines, the first w1 wide and the rest w2, broken
+    between words; what doesn't fit ends in "..."."""
+    out: List[str] = []
+    rest = text.strip()
+    while rest and len(out) < max(1, n):
+        w = max(1, w1 if not out else w2)
+        if len(rest) <= w:
+            out.append(rest)
+            break
+        if len(out) == n - 1:                   # the last line
+            out.append(rest[:max(0, w - 3)].rstrip() + "...")
+            break
+        cut = rest.rfind(" ", 0, w + 1)
+        if cut <= 0:
+            cut = w
+        out.append(rest[:cut].rstrip())
+        rest = rest[cut:].strip()
+    return out
+
+
 def two_lines(text: str, w1: int, w2: int) -> Tuple[str, str]:
-    """text in a line of w1 and one of w2, broken between words; what
-    doesn't fit ends in "..."."""
-    if len(text) <= w1:
-        return text, ""
-    cut = text.rfind(" ", 0, w1 + 1)
-    if cut <= 0:
-        cut = w1
-    first, rest = text[:cut].rstrip(), text[cut:].strip()
-    if len(rest) > w2:
-        rest = rest[:max(0, w2 - 3)].rstrip() + "..."
-    return first, rest
+    """text in a line of w1 and one of w2 (see wrap_lines)."""
+    lines = wrap_lines(text, w1, w2, 2) + ["", ""]
+    return lines[0], lines[1]
 
 
 class NewsApp:
@@ -591,14 +604,23 @@ class NewsApp:
     def _page_list(self) -> List[Tuple[int, int, str]]:
         """The pane's pages: (first story's index, how many, "news" or
         "post"), the headlines' pages first; posts take two lines each."""
-        nh, np_ = len(self._headlines()), len(self._posts())
+        nh = len(self._headlines())
         per = self._news_rows()
-        _, _, (_, _, h, _), _ = self._dash_layout()
-        pp = max(1, (h - 2) // 2)
+        _, _, (_, _, h, w), _ = self._dash_layout()
         pages = [(k, min(per, nh - k), "news") for k in range(0, nh, per)]
         pages = pages or [(0, 0, "news")]
-        return pages + [(nh + k, min(pp, np_ - k), "post")
-                        for k in range(0, np_, pp)]
+        # posts: as many as fit, each as tall as its text
+        room, start, used = max(1, h - 2), 0, 0
+        posts = self._posts()
+        for i, p in enumerate(posts):
+            tall = len(self._post_lines(p, w, room))
+            if used and used + tall > room:
+                pages.append((nh + start, i - start, "post"))
+                start, used = i, 0
+            used += tall
+        if posts:
+            pages.append((nh + start, len(posts) - start, "post"))
+        return pages
 
     def _pages(self) -> int:
         return len(self._page_list())
@@ -957,19 +979,29 @@ class NewsApp:
         cv.box(top, c0, h, w, "POSTS: " + who, right,
                right_sgr=RED if sec.stale else TURQ)
         c2 = c0 + (12 if w >= 60 else 5)
+        r = top + 1
         for i, s in enumerate(posts):
-            r = top + 1 + i * 2
+            lines = self._post_lines(s, w, h - 2)
+            if r + len(lines) > top + h - 1:
+                break
             cv.right(r, c0 + 4, str(first + i + 1), YELLOW)
             cv.put(r, c0 + 5, s.source[:6], TURQ)
-            when = self._when(s.when)
-            name = self._short(s.title)
-            line1, line2 = two_lines(
-                name + "  " + s.summary.replace("\n\n", " "),
-                w - 13 - len(when) - 3, c0 + w - 2 - c2)
-            cv.put(r, c0 + 12, line1, GREEN)
-            cv.put(r, c0 + 12, line1[:len(name)], WHITE)
-            cv.put(r + 1, c2, line2, GREEN)
-            cv.right(r, c0 + w - 2, when, BLUE)
+            cv.put(r, c0 + 12, lines[0], GREEN)
+            cv.put(r, c0 + 12, lines[0][:len(self._short(s.title))], WHITE)
+            cv.right(r, c0 + w - 2, self._when(s.when), BLUE)
+            for k, line in enumerate(lines[1:], 1):
+                cv.put(r + k, c2, line, GREEN)
+            r += len(lines)
+
+    def _post_lines(self, s: Story, w: int, room: int) -> List[str]:
+        """A post on a pane w wide: its name and text, in as many lines as
+        it needs, up to post_lines (and the room there is)."""
+        when = self._when(s.when)
+        n = max(1, min(int(self.opt("post_lines")), room))
+        return wrap_lines(self._short(s.title) + "  "
+                          + s.summary.replace("\n\n", " "),
+                          w - 13 - len(when) - 3,
+                          w - 2 - (12 if w >= 60 else 5), n) or [""]
 
     @staticmethod
     def _short(handle: str) -> str:

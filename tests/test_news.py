@@ -684,6 +684,41 @@ class OrbitTests(unittest.TestCase):
         rows = self.draw("right", rows=24, cols=80)
         self.assertNotIn("WORLD CLOCKS", "\n".join(rows))      # no room
 
+    def test_wrap_lines(self):
+        from snahost.newsapp import wrap_lines
+        self.assertEqual(wrap_lines("a b c d e f", 3, 3, 9),
+                         ["a b", "c d", "e f"])
+        self.assertEqual(wrap_lines("a b c d e f g h", 3, 5, 2),
+                         ["a b", "c..."])
+        self.assertEqual(wrap_lines("", 5, 5, 3), [])
+
+    def test_a_long_post_gets_more_lines(self):
+        import dataclasses
+        from types import SimpleNamespace as NS
+        long = " ".join("word%d" % i for i in range(60))   # ~410 characters
+        svc = service(social=SOCIAL, display=quick(crawl_cps=0))
+        svc.social.data = [dataclasses.replace(p, summary=long)
+                           for p in svc.social.data]
+        port = NS(name="TN1", host=None, clock=lambda: 5.0,
+                  screen_size=(41, 132), alt_screen=True, caps=None)
+        app = NewsApp("NEWS", port, svc, wall=lambda: 1795955400.0)
+        app._layout(41, 132, True)
+        app.orbit_i = 1                             # the boxes at the right
+        pages = app._page_list()
+        app.page = next(k for k, p in enumerate(pages) if p[2] == "post")
+        rows = app._draw().vt.text().split("\n")
+        r, _ = self.at(rows, "word0 ")
+        self.assertIn("word1 ", rows[r])
+        for k in range(1, 5):                       # five more lines
+            self.assertRegex(rows[r + k], r"^│ {11}word")
+        self.assertTrue(rows[r + 5][:132 - 46].rstrip(" │").endswith("..."))
+        self.assertRegex(rows[r + 6], r"^│ +\d+ MASTO")       # the next one
+        # six lines each: five posts fit in the pane's 35 rows
+        self.assertEqual([p[1] for p in pages if p[2] == "post"], [4])
+        app.service.social.data = svc.social.data * 2
+        self.assertEqual([p[1] for p in app._page_list() if p[2] == "post"],
+                         [5, 3])
+
     def test_two_lines(self):
         from snahost.newsapp import two_lines
         self.assertEqual(two_lines("short", 10, 10), ("short", ""))

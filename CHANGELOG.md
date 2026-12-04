@@ -10,7 +10,8 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 - **Bluesky and Mastodon posts in NEWS**, with no account or login:
   `"social": ["@name.example", "@name@server"]` in `news.json`. The
   headlines pane takes turns between the headlines and the posts each
-  time the dashboard comes back; a post's number shows all of it.
+  time the dashboard comes back. A post takes as many lines as it
+  needs, up to `"post_lines"` (6); its number shows all of it.
   Reposts, boosts and replies are left out, a content warning shows
   instead of its post, and Bluesky posts labelled adult or graphic are
   skipped.
