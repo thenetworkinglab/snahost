@@ -236,6 +236,13 @@ header.panel { left: 8px; right: 8px; top: 8px; height: 116px; display: flex; al
 .pcard .f .k { color: #8c6c46; font-family: var(--narrow); font-size: 11px; letter-spacing: .06em; padding-top: 2px; }
 .pcard .f .v { overflow-wrap: anywhere; }
 .pcard.blank { color: #8c6c46; font-family: var(--narrow); font-weight: 400; font-size: 13px; }
+/* two or more sessions: one card, one punched line per terminal */
+.pcard .r { display: grid; grid-template-columns: 44px 52px 1fr auto; gap: 8px; white-space: nowrap; }
+.pcard .r > span { overflow: hidden; text-overflow: ellipsis; }
+.pcard .r .st { color: var(--red); }
+.pcard .r.hd { color: #8c6c46; font-family: var(--narrow); font-size: 11px; letter-spacing: .06em; }
+.pcard .r.on > span:first-child::before { content: "\25B8"; position: absolute; margin-left: -11px; color: var(--red); }
+.pcard .more { color: #8c6c46; font-family: var(--narrow); font-weight: 400; font-size: 11px; letter-spacing: .06em; }
 
 .tape { position: absolute; left: 22px; right: 22px; top: 370px; bottom: 14px; }
 .tape .door { background: #1d1c1a; border: 3px solid #0d0d0c; height: 124px; position: relative; }
@@ -699,14 +706,27 @@ function renderSessions(st) {
     el.innerHTML = `<div class="pcard blank"><div class="cols">${COLS}</div>NO TERMINAL YET. START THE 3270 SESSION ON THE PS/2.</div>`;
     return;
   }
-  el.innerHTML = lus.slice(0, 2).map(([pu, lu]) => {
-    const app = lu.applid ? esc(lu.applid) + (lu.dest ? " TO " + esc(lu.dest) : "") : (lu.state === "ACTIVE" && st.host.uss ? "USS LOGON SCREEN" : "-");
+  const appOf = lu => lu.applid ? esc(lu.applid) + (lu.dest ? " TO " + esc(lu.dest) : "") : (lu.state === "ACTIVE" && st.host.uss ? "USS LOGON SCREEN" : "-");
+  if (lus.length > 1) {
+    // only the first five fit; the arrow marks the one on the display station
+    const shown = currentKey(), ROWS = 5;
+    el.innerHTML = `<div class="pcard"><div class="cols">${COLS}</div>
+      <div class="interp"><span>${lus.length} TERMINALS</span><span class="st">${lus.filter(([, l]) => l.state === "DATA").length} IN SESSION</span></div>
+      <div class="r hd"><span>LU</span><span>NODE</span><span>APPL</span><span>STATE</span></div>
+      ${lus.slice(0, ROWS).map(([pu, lu]) => `<div class="r ${lu.key === shown ? "on" : ""}">
+        <span>${esc(lu.name)}</span><span>${esc(pu.name)}</span><span>${appOf(lu).replace(/^USS LOGON SCREEN$/, "USS")}</span>
+        <span class="st">${STATE_WORDS[lu.state] || esc(lu.state)}</span></div>`).join("")}
+      ${lus.length > ROWS ? `<div class="more">AND ${lus.length - ROWS} MORE</div>` : ""}</div>`;
+    return;
+  }
+  el.innerHTML = lus.map(([pu, lu]) => {
+    const app = appOf(lu);
     return `<div class="pcard"><div class="cols">${COLS}</div>
       <div class="interp"><span>${esc(lu.name)} ${esc(pu.name)}</span><span class="st">${STATE_WORDS[lu.state] || esc(lu.state)}</span></div>
       <div class="f"><span class="k">NODE</span><span class="v">${esc(pu.kind.toUpperCase())}</span></div>
       <div class="f"><span class="k">APPL</span><span class="v">${app.toUpperCase()}</span></div>
       <div class="f"><span class="k">SCREEN</span><span class="v">${esc(lu.screen)}${lu.watch ? " WATCH" : ""}</span></div>
-      ${lu.caps && lus.length < 2 ? `<div class="f"><span class="k">3270</span><span class="v">${esc(lu.caps.toUpperCase())}</span></div>` : ""}
+      ${lu.caps ? `<div class="f"><span class="k">3270</span><span class="v">${esc(lu.caps.toUpperCase())}</span></div>` : ""}
       <div class="f"><span class="k">LINK</span><span class="v">${pu.frames_in} IN ${pu.frames_out} OUT</span></div></div>`;
   }).join("");
 }
@@ -736,6 +756,9 @@ function renderXfer(st) {
 // -- the display station ------------------------------------------------------
 function currentKey() {
   if (pinned && screens[pinned]) return pinned;
+  // AUTO shows the first terminal (SNA ones first, then TN3270), so two
+  // busy screens don't take turns; the last screen seen until state arrives
+  if (state) for (const pu of state.pus) for (const lu of pu.lus) if (screens[lu.key]) return lu.key;
   return screenOrder.length ? screenOrder[screenOrder.length - 1] : null;
 }
 function findLu(key) {
@@ -743,8 +766,10 @@ function findLu(key) {
   for (const pu of state.pus) for (const lu of pu.lus) if (lu.key === key) return lu;
   return null;
 }
+let nTabs = 0;
 function renderTabs() {
   const keys = Object.keys(screens), el = $("tabs");
+  nTabs = keys.length;
   if (keys.length < 2) { el.innerHTML = ""; return; }
   el.innerHTML = `<div class="tab ${pinned ? "" : "sel"}" data-k="">AUTO</div>` +
     keys.map(k => `<div class="tab ${pinned === k ? "sel" : ""}" data-k="${esc(k)}">${esc(k)}</div>`).join("");
@@ -766,9 +791,12 @@ function measureCh() {
 let CH = measureCh();
 if (document.fonts) document.fonts.load('20px "IBM 3270"').then(() => { CH = measureCh(); lastShape = ""; renderScreen(); });
 
+let shownKey = null;
 function renderScreen() {
   renderTabs();
   const key = currentKey(), box = $("screenbox");
+  if (key !== shownKey && state) renderSessions(state);   // move the arrow
+  shownKey = key;
   if (!key) {
     lastShape = "";
     box.innerHTML = `<div class="idle-msg">NO TERMINAL IN SESSION<br>WAITING FOR THE PS/2 TO CALL THE MAINFRAME<br>(THE MAINFRAME IS THIS MAC)</div>`;
@@ -845,12 +873,12 @@ function connect() {
   es.onerror = () => { connected = false; renderState(); renderOia(); setReels(null, false); };
   es.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
-    if (m.t === "state") { state = m; connected = true; renderState(); if (!currentKey()) renderScreen(); }
+    if (m.t === "state") { state = m; connected = true; renderState(); if (currentKey() !== shownKey) renderScreen(); }
     else if (m.t === "screen") {
       screens[m.key] = m;
       const i = screenOrder.indexOf(m.key); if (i >= 0) screenOrder.splice(i, 1);
       screenOrder.push(m.key);
-      renderScreen();
+      if (m.key === currentKey() || Object.keys(screens).length !== nTabs) renderScreen();
     }
     else if (m.t === "log") addLines($("console-lines"), m.items.map(it => consoleLine(it)).join(""));
     else if (m.t === "piu") addLines($("trace-lines"), m.items.map(traceLine).join(""));
