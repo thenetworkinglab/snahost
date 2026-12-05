@@ -68,9 +68,11 @@ header.panel { left: 8px; right: 8px; top: 8px; height: 116px; display: flex; al
 .model .sys { font-family: var(--label); font-size: 35.15px; color: #3a3833; line-height: 1; transform: translateY(1.65px); }  /* on MAC's baseline */
 #model { height: 82.6px; display: block; }
 .meters { display: flex; gap: 22px; align-items: flex-end; }
+/* equal room before, between and after the meter and the pull knob */
+header .space { flex: 1; }
 
 /* panel meter, like the ones on the 360's top panels */
-.vu { margin: 0 auto; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.vu { display: flex; flex-direction: column; align-items: center; gap: 3px; }
 .vu .silk { font-size: 12px; }
 #vu { width: 196px; height: 86px; display: block; }
 #needle { transform-origin: 98px 118px; }
@@ -176,7 +178,7 @@ header.panel { left: 8px; right: 8px; top: 8px; height: 116px; display: flex; al
   box-shadow: 0 0 0 1px #7d8083, 0 2px 3px rgba(0, 0, 0, .4);
 }
 .pullknob {
-  width: 96px; height: 96px; border-radius: 50%; cursor: pointer; padding: 0;
+  width: 96px; height: 96px; flex: none; border-radius: 50%; cursor: pointer; padding: 0;
   background: #c7261b; color: #fff; border: 2px solid #d4d6d8;
   box-shadow: 0 0 0 1px #7d8083, 0 4px 0 #5c0f0a;
   font-family: var(--label); font-weight: 700; font-size: 12px; line-height: 1.25;
@@ -221,8 +223,7 @@ header.panel { left: 8px; right: 8px; top: 8px; height: 116px; display: flex; al
 
 /* -- sessions (cards) and the tape drive --------------------------------- */
 #side { left: 1520px; top: 128px; width: 392px; height: 650px; }
-#sessions { position: absolute; left: 22px; right: 22px; top: 40px; height: 194px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
-.pullbox { position: absolute; left: 22px; right: 22px; top: 234px; height: 108px; display: flex; align-items: center; justify-content: center; }
+#sessions { position: absolute; left: 22px; right: 22px; top: 40px; height: 310px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
 .pcard {
   position: relative; background: var(--card); color: #2a2620; padding: 8px 12px 10px 14px;
   font-family: var(--type); font-weight: 700; font-size: 13px; line-height: 1.45;
@@ -309,7 +310,11 @@ header.panel { left: 8px; right: 8px; top: 8px; height: 116px; display: flex; al
     <div class="nameplate">
       <div class="model"><span class="sys">System</span><canvas id="model" aria-label="MAC"></canvas></div>
     </div>
+    <div class="space"></div>
     <div class="vu"><span class="silk">Throughput</span><svg id="vu" viewBox="0 0 196 86" aria-label="Throughput meter"></svg></div>
+    <div class="space"></div>
+    <button class="pullknob" id="b-pull" aria-label="Emergency pull">EMERGENCY<br>PULL</button>
+    <div class="space"></div>
     <div class="meters">
       <div class="counter"><span class="silk">Time of day</span><span class="drums" id="r-time" data-white="2"></span><span class="note" id="r-date">&nbsp;</span></div>
       <div class="counter"><span class="silk">Usage meter</span><span class="drums" id="r-up" data-white="2"></span><span class="note" id="r-ver">&nbsp;</span></div>
@@ -355,7 +360,6 @@ header.panel { left: 8px; right: 8px; top: 8px; height: 116px; display: flex; al
   <section class="panel" id="side">
     <div class="ptitle silk">Sessions</div>
     <div id="sessions"></div>
-    <div class="pullbox"><button class="pullknob" id="b-pull" aria-label="Emergency pull">EMERGENCY<br>PULL</button></div>
     <div class="tape">
       <div class="silk" style="font-size:13px;margin-bottom:6px">IND$FILE · tape unit</div>
       <div class="door"><svg id="reels" viewBox="0 0 332 150"></svg></div>
@@ -708,8 +712,8 @@ function renderSessions(st) {
   }
   const appOf = lu => lu.applid ? esc(lu.applid) + (lu.dest ? " TO " + esc(lu.dest) : "") : (lu.state === "ACTIVE" && st.host.uss ? "USS LOGON SCREEN" : "-");
   if (lus.length > 1) {
-    // only the first five fit; the arrow marks the one on the display station
-    const shown = currentKey(), ROWS = 5;
+    // only the first ten fit; the arrow marks the one on the display station
+    const shown = currentKey(), ROWS = 10;
     el.innerHTML = `<div class="pcard"><div class="cols">${COLS}</div>
       <div class="interp"><span>${lus.length} TERMINALS</span><span class="st">${lus.filter(([, l]) => l.state === "DATA").length} IN SESSION</span></div>
       <div class="r hd"><span>LU</span><span>NODE</span><span>APPL</span><span>STATE</span></div>
