@@ -7,6 +7,15 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
 ### Added
 
+- **CHAT**, with `--chat`: one chat room for every terminal,
+  `LOGON APPLID(CHAT)` (or `DATA(name)` to skip the question about a
+  name). On a PS/2 the screen is live with the keyboard locked, and
+  Attn hands it over to type a line; on TN3270 you can type at any
+  time. `/ME`, `/NICK`, `/WHO`, PF7/PF8 to look back, PF3 to leave. The
+  last 500 messages are kept in memory only.
+- **The operator console** lists every terminal on one card when two or
+  more are connected, and the display station's AUTO stays on the first
+  one. EMERGENCY PULL moved to the header.
 - **Bluesky and Mastodon posts in NEWS**, with no account or login:
   `"social": ["@name.example", "@name@server"]` in `news.json`. The
   headlines pane takes turns between the headlines and the posts each

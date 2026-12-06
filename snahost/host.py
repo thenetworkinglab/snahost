@@ -59,6 +59,9 @@ class Config:
     # the NEWS application (a newsfeed.NewsService), offered when set
     news: Optional[object] = None
     news_applid: str = "NEWS"
+    # the CHAT room (a chatapp.ChatRoom), offered when set
+    chat: Optional[object] = None
+    chat_applid: str = "CHAT"
     show_screens: bool = False
 
     def applications(self) -> List[str]:
@@ -67,6 +70,8 @@ class Config:
             apps.append(self.term_applid.upper())
         if self.news is not None:
             apps.append(self.news_applid.upper())
+        if self.chat is not None:
+            apps.append(self.chat_applid.upper())
         return list(dict.fromkeys(apps))
 
     def make_app(self, applid: str, port, data: Optional[str]):
@@ -77,6 +82,9 @@ class Config:
         if self.news is not None and applid == self.news_applid.upper():
             from .newsapp import NewsApp
             return NewsApp(applid, port, self.news)
+        if self.chat is not None and applid == self.chat_applid.upper():
+            from .chatapp import ChatApp
+            return ChatApp(applid, port, self.chat, data)
         return DemoApp(applid, port.session_info)
 
 
@@ -252,6 +260,9 @@ class LuSession:
         if cfg.news is not None:
             lines.append("  or    LOGON APPLID(%s)   for news, weather "
                          "and markets" % cfg.news_applid)
+        if cfg.chat is not None:
+            lines.append("  or    LOGON APPLID(%s)   to chat with the other "
+                         "terminals" % cfg.chat_applid)
         if msg:
             lines += ["", "  " + msg]
         lines.append("")

@@ -302,7 +302,8 @@ class Console:
                 "lus": [self._lu_entry(s.name, s) for s in tns]})
         cfg = h.cfg
         apps = ([cfg.applid.upper()] + ([cfg.term_applid] if cfg.term else [])
-                + ([cfg.news_applid] if getattr(cfg, "news", None) else []))
+                + ([cfg.news_applid] if getattr(cfg, "news", None) else [])
+                + ([cfg.chat_applid] if getattr(cfg, "chat", None) else []))
         return {"t": "state", "version": __version__,
                 "now": round(self.wall(), 2),
                 "uptime": round(self.wall() - self.started),

@@ -346,6 +346,10 @@ class TnSession:
             s.text(row, 2, "or    LOGON APPLID(%s)   for news, weather and "
                    "markets" % self.cfg.news_applid)
             row += 1
+        if self.cfg.chat is not None:
+            s.text(row, 2, "or    LOGON APPLID(%s)   to chat with the other "
+                   "terminals" % self.cfg.chat_applid)
+            row += 1
         s.text(row + 1, 2, "LOGOFF disconnects.")
         if msg:
             s.text(row + 3, 2, msg, high=True)

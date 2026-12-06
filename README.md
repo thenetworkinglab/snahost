@@ -398,6 +398,39 @@ Feed text is made plain for the 3270: tags and entities removed, curly
 quotes and dashes straightened, and characters code page 037 lacks
 reduced to their base letter or dropped.
 
+## CHAT: the terminals talk to each other
+
+`--chat` offers one more application at the USS logon,
+`LOGON APPLID(CHAT)`: one chat room for every terminal on snahost, the
+PS/2s over SNA and TN3270 emulators alike.
+
+```bash
+sudo python3 -m snahost -i en6 --cm-address 4000ECA20080 --uss --tn3270 --chat
+```
+
+- **Your name:** the first screen asks for one (up to 12 letters, digits,
+  `-` and `_`); ENTER alone keeps the terminal's name, such as `LU02` or
+  `TN1`. `LOGON APPLID(CHAT) DATA(name)` skips the question. A name
+  someone else has gets a number on the end.
+- **On a PS/2 (SNA)** the session is half-duplex, and CM refuses writes
+  while it has the keyboard, so the screen is LIVE as NEWS's is: snahost
+  keeps the direction, the keyboard is locked, and new messages appear
+  as they arrive. **Attn** (Esc on OS/2 CM) hands the keyboard over:
+  type a line and ENTER sends it, and the screen goes live again. ENTER
+  alone goes back to live without sending anything.
+- **On a TN3270 emulator** the keyboard is always free, and messages
+  appear while you type.
+- **Keys and commands:** PF7/PF8 look back and forward (ENTER goes back
+  to the newest), PF3 leaves. `/ME waves`, `/NICK newname`, `/WHO`.
+- **Memory only:** the room keeps the last 500 messages while snahost
+  runs, so someone who joins sees the recent conversation. Nothing is
+  written to disk, and it's all gone when snahost stops.
+
+Each update asks for a definite response and the next waits for it, as
+NEWS's live frames do, so the 55SX's 9600 bit/s SDLC line is never sent
+more than it can carry. The operator console's APPL column shows
+`CHAT`.
+
 ## Operator console
 
 `--console` turns the Mac into something that looks like the mainframe
@@ -954,6 +987,7 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `snahost/console.py`, `console.html` | the operator console: web server, event stream and the page |
 | `snahost/newsfeed.py` | NEWS data: weather, quotes and feeds, fetched in the background |
 | `snahost/newsapp.py` | the NEWS 3270 application |
+| `snahost/chatapp.py` | the CHAT room and its 3270 application |
 | `snahost/tn3270.py` | the TN3270 server: Telnet negotiation, records, the USS screen |
 | `examples/cisco-2511-sdlc-dlsw.cfg` | the working Cisco 2511 configuration for SDLC to snahost over DLSw+ |
 | `tools/sdlcprob.bas` | QBasic line probe for the Multiprotocol Adapter/A (clocks, data, modem signals) |
@@ -961,6 +995,7 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `tests/test_term.py` | the emulator, the colour mapping, and gateway sessions |
 | `tests/test_console.py` | the console: masking, the screen mirror, published state, the server |
 | `tests/test_news.py` | NEWS: feed parsing, the service with fake fetches, the screens |
+| `tests/test_chat.py` | CHAT: the room, a PS/2 over SNA, two TN3270 emulators |
 | `tests/test_tn3270.py` | TN3270 with a scripted client over a real socket |
 
 ## License

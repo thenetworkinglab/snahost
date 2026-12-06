@@ -171,6 +171,10 @@ def main(argv=None) -> int:
                    help="offer the NEWS application: weather, markets and "
                    "headlines, LOGON APPLID(NEWS); settings in "
                    "~/.config/snahost/news.json")
+    p.add_argument("--chat", action="store_true",
+                   help="offer the CHAT application: one chat room for every "
+                   "terminal, LOGON APPLID(CHAT) or LOGON APPLID(CHAT) "
+                   "DATA(name); kept in memory only")
     p.add_argument("--news-config", metavar="FILE",
                    help="read the NEWS settings from FILE instead")
     p.add_argument("--tn3270", nargs="?", type=int, const=2323,
@@ -263,6 +267,9 @@ def main(argv=None) -> int:
         from .newsfeed import NewsService, load_config
         news = NewsService(load_config(a.news_config))
         cfg.news = news
+    if a.chat:
+        from .chatapp import ChatRoom
+        cfg.chat = ChatRoom()
     host = Host(macs, tr.send if tr else (lambda raw: None), time.monotonic,
                 cfg, observed=a.console is not None)
     tn = None
