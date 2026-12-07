@@ -258,6 +258,49 @@ class IplTests(unittest.TestCase):
         self.assertEqual(Rig().host.reipl(), 0)
 
 
+class BusyTests(unittest.TestCase):
+    """A partner that says RNR (busy) part way through a long chain, and
+    doesn't say RR by itself when it's ready: it is polled every T1, so
+    the rest of the chain goes out in a second or so, not after the 30 s
+    inactivity poll."""
+
+    def test_busy_partner_is_polled(self):
+        now = [0.0]
+        sent = []
+        st = llc.LinkStation(HOST_MAC, PC_MAC, 0x04, 0x04, sent.append,
+                             lambda: now[0], window=2)
+
+        def got(**kw):
+            st.receive(llc.Frame(dst=HOST_MAC, src=PC_MAC, dsap=4, ssap=4,
+                                 **kw))
+
+        def frames():
+            out = [llc.parse(b) for b in sent]
+            sent.clear()
+            return out
+
+        got(response=False, kind="U", ctrl=llc.U_SABME, pf=True)
+        frames()
+        for i in range(5):
+            st.send_data(bytes([i]))
+        self.assertEqual([f.ns for f in frames() if f.kind == "I"], [0, 1])
+        got(response=True, kind="S", ctrl=llc.S_RNR, nr=2)   # busy
+        self.assertEqual(frames(), [])
+        now[0] += 1.5
+        st.tick()
+        poll = frames()
+        self.assertEqual([(f.kind, f.ctrl, f.pf) for f in poll],
+                         [("S", llc.S_RR, True)])
+        got(response=True, kind="S", ctrl=llc.S_RNR, pf=True, nr=2)
+        self.assertEqual([f for f in frames() if f.kind == "I"], [])
+        now[0] += 1.5
+        st.tick()                                            # still polling
+        self.assertEqual(len(frames()), 1)
+        got(response=True, kind="S", ctrl=llc.S_RR, pf=True, nr=2)
+        self.assertEqual([f.ns for f in frames() if f.kind == "I"], [2, 3])
+        self.assertTrue(st.up)
+
+
 class CodecTests(unittest.TestCase):
     def test_address_roundtrip(self):
         for a in (0, 1, 79, 80, 1919, 4095):

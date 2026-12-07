@@ -76,6 +76,15 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   so a slow SDLC line is never sent more than it can carry. The `===>`
   prompt is hidden while the keyboard is locked.
 
+### Fixed
+
+- **The bottom of a big screen arriving up to 30 s late.** When a
+  terminal said it was busy (LLC2 RNR) part way through a long chain,
+  such as a 48x80 NEWS screen, and didn't say RR by itself afterwards,
+  the rest waited for the 30-second inactivity poll. A busy partner is
+  now polled every second, and the log says when it goes busy and ready
+  again.
+
 ## 2026.11.30-1
 
 snahost now works with OS/2 2.11 as well as 1.3. Communications

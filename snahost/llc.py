@@ -352,7 +352,11 @@ class LinkStation:
                 polled = False
         else:
             self._ack_upto(f.nr)
-            self.remote_busy = f.ctrl == S_RNR
+            busy = f.ctrl == S_RNR
+            if busy != self.remote_busy:
+                log.info("[%s] %s", self.name, "remote busy (RNR)" if busy
+                         else "remote ready again")
+            self.remote_busy = busy
             if f.ctrl == S_REJ:
                 self._retransmit()
 
@@ -363,6 +367,12 @@ class LinkStation:
 
         if polled:
             self._tx("S", S_RR, pf=True, response=True)
+
+        # busy with data waiting: poll every T1 until it says RR, instead
+        # of waiting for the inactivity poll (TI) to find out
+        if self.remote_busy and self.t1 is None and (self.txq
+                                                     or self.unacked):
+            self.t1 = now + self.T1
 
         for info in delivered:
             self.on_data(info)
