@@ -205,6 +205,7 @@ class NewsApp:
         self.inflight_at = 0.0
         self.pending_final = False
         self.next_frame = 0.0
+        self.slow_logged = False
         self._layout(24, 80, False)
 
     @property
@@ -292,7 +293,18 @@ class NewsApp:
         self.need_full = True
 
     def _frame_done(self, rsp=None) -> None:
+        """A live frame's response: rest "rest" times as long as the
+        terminal took to answer it (drawing it, mostly) before the next,
+        so a slow one isn't kept busy all the time and stays usable."""
         self.inflight = False
+        now = self._now()
+        took = max(0.0, now - self.inflight_at)
+        rest = max(0.0, float(self.opt("rest")))
+        self.next_frame = max(self.next_frame, now + took * rest)
+        if took > float(self.opt("frame")) and not self.slow_logged:
+            self.slow_logged = True
+            log.info("%s: NEWS: a frame took %.2f s to answer; pacing "
+                     "frames to this terminal's speed", self.port.name, took)
         if self.pending_final:
             self.pending_final = False
             if not self.live and self.port.has_direction:

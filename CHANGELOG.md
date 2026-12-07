@@ -75,6 +75,12 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
   changed and asks for a definite response, and the next waits for it,
   so a slow SDLC line is never sent more than it can carry. The `===>`
   prompt is hidden while the keyboard is locked.
+- **NEWS paces each terminal by its own speed:** after a live frame it
+  waits as long again as the terminal took to answer, so a 386 running
+  PCOMM isn't kept drawing all the time and stays usable, and a quick
+  terminal keeps the full frame rate. `"rest"` in `"display"` sets how
+  long again (default 1.0; 0 turns it off). The log says when a
+  terminal is slow enough for it to matter.
 
 ### Fixed
 

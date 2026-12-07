@@ -935,6 +935,26 @@ class LiveScreenTests(ScreenTests):
         rig.advance(9.0)                            # no response: carry on
         self.assertGreater(len(rig.pc.raw_streams), n)
 
+    def test_a_slow_terminal_gets_time_to_itself(self):
+        rig, app = self.live_rig(dash_secs=60)
+        rig.advance(1.0)
+        # a frame the terminal took 0.8 s to answer (a 386 drawing it)
+        now = app._now()
+        app.inflight, app.inflight_at = True, now - 0.8
+        app._frame_done()
+        self.assertAlmostEqual(app.next_frame, now + 0.8)
+        n = len(rig.pc.raw_streams)
+        rig.advance(0.6)
+        self.assertEqual(len(rig.pc.raw_streams), n)   # resting
+        rig.advance(0.5)
+        self.assertGreater(len(rig.pc.raw_streams), n)
+        # a quick answer leaves the usual frame rate alone
+        now = app._now()
+        app.next_frame = now + 0.25
+        app.inflight, app.inflight_at = True, now - 0.01
+        app._frame_done()
+        self.assertAlmostEqual(app.next_frame, now + 0.25)
+
 
 if __name__ == "__main__":
     unittest.main()

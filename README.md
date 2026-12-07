@@ -333,7 +333,12 @@ a page built by scripts, a video), the feed's summary is shown instead.
 Each live frame sends only the rows that changed and asks the terminal
 for a definite response; the next frame waits for it. So the screen goes
 as fast as the line allows: a crawl step is about 120 bytes, which a
-9600 bit/s SDLC line carries in a tenth of a second.
+9600 bit/s SDLC line carries in a tenth of a second. And as fast as the
+terminal allows: after each frame snahost waits as long again as the
+terminal took to answer it, so a 386 drawing a 32x80 screen in PCOMM
+spends about half its time on NEWS and stays usable, while a quick
+terminal keeps the full frame rate. `"rest"` sets how long again: 2.0
+leaves a slow terminal two thirds of its time, 0 turns this off.
 
 **Attn** (Esc on OS/2 CM) hands the keyboard over. On the WIRE it opens
 the story being typed. Then:
@@ -390,7 +395,7 @@ keep the feed's summary.
               "side": ["clocks"], "side_secs": 20,
               "orbit": true,
               "saver_minutes": 20, "saver_move": 15,
-              "frame": 0.25}
+              "frame": 0.25, "rest": 1.0}
 }
 ```
 

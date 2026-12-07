@@ -96,6 +96,8 @@ DEFAULTS = {
                                    # (none while the boxes go round)
         "saver_move": 15,          # it moves every this many seconds
         "frame": 0.25,             # seconds between animation frames
+        "rest": 1.0,               # and after each, this many times as long
+                                   # as the terminal took to answer it
     },
 }
 
