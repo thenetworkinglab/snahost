@@ -7,6 +7,9 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
 ### Added
 
+- **A launcher page**, `tools/launcher.html`: pick a ready-made setup or
+  tick options, and copy the commands to start snahost, connect c3270 and
+  log on. It lists every option too, and works without a server.
 - **CHAT**, with `--chat`: one chat room for every terminal,
   `LOGON APPLID(CHAT)` (or `DATA(name)` to skip the question about a
   name). On a PS/2 the screen is live with the keyboard locked, and

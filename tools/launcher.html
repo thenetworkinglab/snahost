@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Builds the command that starts snahost.  One file, no server and no
+     network: open it in a browser.  tests/test_launcher.py checks that
+     it knows every option snahost has. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>snahost launcher</title>
+<style>
+:root {
+  --bg: #dedbd2; --panel: #f3f1eb; --line: #b9b4a6; --ink: #1b1a18;
+  --soft: #5c584e; --blue: #1a5fae; --on-blue: #fff; --field: #fff;
+  --plate: #151515; --plate-ink: #e9e5d8; --plate-soft: #a9a395;
+  --green: #52e052; --warn: #8a3a0c; --warn-bg: #f8e6d2;
+  --sans: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --mono: Menlo, Consolas, "Courier New", monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1d1c1a; --panel: #292825; --line: #4d4a43; --ink: #ece9e0;
+    --soft: #aaa598; --blue: #7db4f5; --on-blue: #10233a; --field: #1d1c1a;
+    --plate: #0c0c0c; --warn: #f3b27a; --warn-bg: #3a2a1c;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+       font: 15px/1.45 var(--sans); }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+code, .mono { font-family: var(--mono); font-size: .9em; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 20px; }
+header { display: flex; align-items: center; gap: 24px; margin-bottom: 16px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 16px; margin: 0; }
+nav { display: flex; gap: 4px; }
+nav button { border: 0; background: none; padding: 6px 12px; color: var(--soft);
+             border-bottom: 3px solid transparent; }
+nav button[aria-selected=true] { color: var(--ink); font-weight: 700;
+                                 border-color: var(--blue); }
+
+.presets { display: grid; gap: 8px; margin-bottom: 16px;
+           grid-template-columns: repeat(auto-fill, minmax(205px, 1fr)); }
+.presets button { text-align: left; align-content: start; padding: 9px 12px; background: var(--panel);
+                  border: 1px solid var(--line); border-radius: 4px; }
+.presets b { display: block; }
+.presets span { color: var(--soft); font-size: 13px; }
+.presets button[aria-pressed=true] { border-color: var(--blue);
+                                     box-shadow: inset 0 0 0 1px var(--blue); }
+
+.cols { display: grid; gap: 16px; align-items: start;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.panel { background: var(--panel); border: 1px solid var(--line);
+         border-radius: 4px; padding: 14px 16px; margin-bottom: 12px; }
+.panel > h2 { margin-bottom: 8px; }
+label.check { display: flex; gap: 9px; align-items: baseline; padding: 3px 0; }
+label.check input { width: 16px; height: 16px; flex: none; margin: 0;
+                    position: relative; top: 2px; accent-color: var(--blue); }
+label.check small, .hint { color: var(--soft); font-size: 13px; }
+label.check small { display: block; }
+.head { font-weight: 700; }
+.sub { margin: 6px 0 4px 25px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+       margin: 7px 0; }
+.row > .name { min-width: 108px; }
+input[type=text] { background: var(--field); border: 1px solid var(--line);
+                   border-radius: 3px; padding: 4px 8px; width: 150px;
+                   font-family: var(--mono); font-size: 13px; }
+input.short { width: 76px; }
+input.wide { width: 100%; max-width: 330px; }
+input[aria-invalid=true] { border-color: var(--warn);
+                           box-shadow: 0 0 0 1px var(--warn); }
+select { background: var(--field); border: 1px solid var(--line);
+         border-radius: 3px; padding: 4px 6px; max-width: 100%; }
+.chip { background: var(--field); border: 1px solid var(--line);
+        border-radius: 3px; padding: 3px 10px; }
+.chip[aria-pressed=true] { background: var(--blue); color: var(--on-blue);
+                           border-color: var(--blue); }
+details { border-top: 1px solid var(--line); padding: 8px 0; }
+details:first-of-type { margin-top: 4px; }
+summary { cursor: pointer; }
+.adv { padding: 6px 0; }
+.adv .row { margin: 0; }
+.adv .hint { margin: 2px 0 0; }
+
+.out { position: sticky; top: 12px; max-height: calc(100vh - 24px);
+       overflow: auto; background: var(--plate); color: var(--plate-ink);
+       border-radius: 4px; padding: 14px 16px; }
+.out section + section { margin-top: 16px; }
+.out h2 { display: flex; align-items: center; justify-content: space-between;
+          gap: 10px; margin-bottom: 6px; }
+.out select { background: #34322d; color: var(--plate-ink); font-weight: 400;
+              font-size: 13px; border-color: #45423b; }
+.out .hint { color: var(--plate-soft); margin: 6px 0 0; }
+.out .hint code { color: var(--plate-ink); }
+.out a { color: var(--green); }
+.cmd { display: flex; gap: 10px; align-items: flex-start; margin: 5px 0;
+       border: 1px solid #45423b; border-radius: 3px; padding: 9px 10px; }
+.cmd code { flex: 1; min-width: 0; color: var(--green); font-size: 13px;
+            line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd span { display: inline-block; max-width: 100%; }
+.copy { flex: none; background: #34322d; color: var(--plate-ink); border: 0;
+        border-radius: 3px; padding: 3px 0; width: 64px; font-size: 13px; }
+.copy:hover { background: #4b4840; }
+.note { background: var(--warn-bg); color: var(--warn); border-radius: 3px;
+        padding: 7px 10px; margin-top: 8px; font-size: 13.5px; }
+.note code { overflow-wrap: anywhere; }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; vertical-align: top; padding: 6px 10px 6px 0;
+         border-bottom: 1px solid var(--line); }
+th { font-size: 13px; color: var(--soft); }
+td:first-child { width: 270px; }
+td:last-child, th:last-child { width: 130px; padding-right: 0; }
+tr.used td:first-child code { font-weight: 700; color: var(--blue); }
+tr.group td { font-weight: 700; padding-top: 18px; }
+@media (max-width: 860px) {
+  .cols { grid-template-columns: minmax(0, 1fr); }
+  .out { position: static; max-height: none; }
+  td:first-child { width: 40%; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>snahost launcher</h1>
+  <nav role="tablist">
+    <button role="tab" id="tab-build" aria-controls="build">Build a command</button>
+    <button role="tab" id="tab-all" aria-controls="all">All options</button>
+  </nav>
+</header>
+
+<main id="build" role="tabpanel" aria-labelledby="tab-build">
+  <div class="presets" id="presets"></div>
+  <div class="cols">
+    <div id="form">
+      <div class="panel">
+        <h2>Who connects?</h2>
+        <label class="check"><input type="checkbox" data-k="tn">
+          <span><span class="head">3270 emulators over TCP</span>
+          <small>c3270 on this Mac, other computers, the Pico kiosk</small></span></label>
+        <div class="sub" data-if="tn">
+          <div class="row"><span class="name">Reachable from</span>
+            <button class="chip" data-set="tnBind" data-v="">This Mac only</button>
+            <button class="chip" data-set="tnBind" data-v="en0">en0</button>
+            <button class="chip" data-set="tnBind" data-v="en5">en5</button>
+            <button class="chip" data-set="tnBind" data-v="en6">en6</button>
+            <button class="chip" data-set="tnBind" data-v="0.0.0.0">Every network</button></div>
+          <div class="row"><label class="name" for="tnBind">or another</label>
+            <input type="text" id="tnBind" data-k="tnBind" placeholder="en7 or an address"></div>
+          <div class="row"><label class="name" for="tnPort">Port</label>
+            <input type="text" class="short" id="tnPort" data-k="tnPort" inputmode="numeric"></div>
+          <label class="check"><input type="checkbox" data-k="tnChannel">
+            <span>Old emulators <small>For ones that show a blank screen, such as
+            IBM TCP/IP 2.0 for OS/2</small></span></label>
+        </div>
+        <label class="check"><input type="checkbox" data-k="sna">
+          <span><span class="head">A PS/2 over real SNA</span>
+          <small>802.2 on wired Ethernet, or SDLC through the Cisco; needs sudo</small></span></label>
+        <div class="sub" data-if="sna">
+          <div class="row"><span class="name">Ethernet port</span>
+            <button class="chip" data-set="snaIf" data-v="en5">en5</button>
+            <button class="chip" data-set="snaIf" data-v="en6">en6</button>
+            <input type="text" class="short" data-k="snaIf" aria-label="Another Ethernet port"></div>
+          <div class="row"><label class="name" for="cm">Host address</label>
+            <input type="text" id="cm" data-k="cm" placeholder="4000ECA20080">
+            <span class="hint">as typed into the PS/2</span></div>
+          <div class="row"><label class="name" for="screen">Screen size</label>
+            <input type="text" class="short" id="screen" data-k="screen">
+            <button class="chip" data-set="screen" data-v="auto">auto</button>
+            <button class="chip" data-set="screen" data-v="24x80">24x80</button></div>
+          <label class="check"><input type="checkbox" data-k="uss">
+            <span>Show the logon screen <small>Off: the PS/2 goes straight to the
+            SNAHOST demo and can't pick another application</small></span></label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Applications</h2>
+        <label class="check"><input type="checkbox" data-k="news">
+          <span><span class="head">NEWS</span> <small>Weather, markets and headlines</small></span></label>
+        <label class="check"><input type="checkbox" data-k="chat">
+          <span><span class="head">CHAT</span> <small>One chat room for every terminal</small></span></label>
+        <label class="check"><input type="checkbox" data-k="ssh">
+          <span><span class="head">SSH</span> <small>A terminal on another machine, and
+          IND$FILE file transfer</small></span></label>
+        <p class="hint" style="margin:6px 0 0">SNAHOST, the demo application, is always there.</p>
+      </div>
+
+      <div class="panel">
+        <h2>Watching it</h2>
+        <label class="check"><input type="checkbox" data-k="con">
+          <span><span class="head">Operator console</span>
+          <small>The web page with the lamps and the live screens</small></span></label>
+        <div class="sub" data-if="con">
+          <div class="row"><label class="name" for="conPort">Port</label>
+            <input type="text" class="short" id="conPort" data-k="conPort" inputmode="numeric"></div>
+          <label class="check"><input type="checkbox" data-k="reveal">
+            <span>Show full addresses <small>MACs, IPs and user@host are masked otherwise</small></span></label>
+        </div>
+        <div class="row"><span class="name">Log detail</span>
+          <button class="chip" data-set="v" data-v="0">Normal</button>
+          <button class="chip" data-set="v" data-v="1">SNA trace</button>
+          <button class="chip" data-set="v" data-v="2">Every frame</button></div>
+        <div class="row"><label class="name" for="log">Also log to</label>
+          <input type="text" id="log" data-k="log" placeholder="snahost.log"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Less common options</h2>
+        <div id="adv"></div>
+      </div>
+    </div>
+
+    <div class="out" id="out" aria-live="polite">
+      <section>
+        <h2>1. Start snahost</h2>
+        <div id="o-start"></div>
+        <div id="o-notes"></div>
+        <p class="hint" id="o-stop">Ctrl-C stops it.</p>
+      </section>
+      <section id="s-client">
+        <h2>2. Connect
+          <select data-k="size" aria-label="c3270 screen size">
+            <option value="4">43 x 80 (c3270's default)</option>
+            <option value="2">24 x 80</option>
+            <option value="3">32 x 80</option>
+            <option value="5">27 x 132</option>
+            <option value="auto">Fill the window</option>
+          </select></h2>
+        <div id="o-client"></div>
+      </section>
+      <section>
+        <h2>3. Log on</h2>
+        <div id="o-logon"></div>
+      </section>
+      <section id="s-con">
+        <h2>4. Open the console</h2>
+        <div id="o-con"></div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<main id="all" role="tabpanel" aria-labelledby="tab-all" hidden>
+  <div class="panel">
+    <div class="row"><label for="find">Find</label>
+      <input type="text" id="find" class="wide" placeholder="port, screen, log ...">
+      <span class="hint">Options in your current command are in blue.</span></div>
+    <table><thead><tr><th>Option</th><th>What it does</th><th>Default</th></tr></thead>
+      <tbody id="table"></tbody></table>
+  </div>
+</main>
+</div>
+
+<script>
+"use strict";
+/* Every option.  adv: a control under "Less common options"; when: the
+   part of snahost it belongs to (left out of the command without it). */
+const OPTIONS = [
+  {group: "3270 emulators over TCP"},
+  {flag: "--tn3270", arg: "[PORT]", def: "off; port 2323", help: "Serve the applications to TN3270 emulators such as c3270. Needs no sudo, unless the port is below 1024."},
+  {flag: "--tn3270-bind", arg: "ADDR", def: "127.0.0.1", help: "Who can reach it: an interface name such as en6, an address, or 0.0.0.0 for every network. There is no password."},
+  {flag: "--tn3270-channel", def: "off", help: "Send channel command codes, for old emulators that show a blank screen otherwise (IBM TCP/IP 2.0 for OS/2)."},
+
+  {group: "A PS/2 over real SNA", when: "sna"},
+  {flag: "-i, --interface", arg: "INTERFACE", def: "none", help: "Wired Ethernet port for SNA over 802.2, e.g. en5. Needs sudo. Optional with --tn3270."},
+  {flag: "--cm-address", arg: "HEX", def: "none", help: "The host address exactly as typed into Communications Manager. Answers on every way CM might convert it."},
+  {flag: "--uss", def: "off", help: "Show a logon screen, so the PS/2 can pick an application. TN3270 always has one."},
+  {flag: "--screen", arg: "SIZE", def: "24x80", help: "The PS/2's screen: 24x80, auto (what the terminal reports), or ROWSxCOLS. No effect on TN3270, which uses the emulator's own size."},
+  {flag: "--mac", arg: "MAC", def: "the port's own", adv: "text", help: "Answer as this MAC, or several with commas. --cm-address wins if both are given."},
+  {flag: "--query", def: "off", adv: "bool", help: "Ask the terminal what it supports (colours, sizes, file transfer) and log it. --screen auto does this too."},
+  {flag: "--lu", arg: "LU", def: "2", adv: "text", help: "LU local addresses to activate, e.g. 2,3,4."},
+  {flag: "--sap", arg: "SAP", def: "04", adv: "text", help: "Local SAP, in hex."},
+  {flag: "--xid", arg: "TYPE", def: "xid3", adv: ["xid3", "xid3-t4", "4", "2", "null"], help: "Our reply to the PC's XID: xid3 negotiates as a T2.1 node, xid3-t4 claims a subarea node, 4 and 2 are format 0 node types, null is empty."},
+  {flag: "--sabme", arg: "WHO", def: "auto", adv: ["auto", "wait"], help: "auto brings the link up after XID if the PC doesn't; wait only answers the PC."},
+  {flag: "--window", arg: "N", def: "2", adv: "text", help: "LLC2 transmit window."},
+  {flag: "--reactlu", arg: "SECONDS", def: "10", adv: "text", help: "Reactivate an LU that says it is disabled after this long, up to 6 times. 0 means never."},
+  {flag: "--plu-addr", arg: "HEX", def: "01", adv: "text", help: "FID2 address of the application side. If the BIND is refused with a path error, snahost tries the LU's own address."},
+  {flag: "--plu-odai", def: "off", adv: "bool", help: "Set the ODAI bit on LU-LU traffic. Use with --plu-addr."},
+  {flag: "--plu-swap", def: "off", adv: "bool", help: "Send the two addresses the other way round. Use with --plu-addr."},
+  {flag: "--sniff", def: "off", adv: "bool", help: "Log every 802.2 frame on the wire."},
+
+  {group: "Applications"},
+  {flag: "--news", def: "off", help: "NEWS: weather, markets and headlines. Settings are in ~/.config/snahost/news.json."},
+  {flag: "--chat", def: "off", help: "CHAT: one chat room for every terminal, kept in memory only."},
+  {flag: "--ssh", def: "off", help: "SSH: runs ssh to another machine on the 3270 screen."},
+  {flag: "--news-config", arg: "FILE", def: "~/.config/ snahost/news.json", adv: "text", when: "news", help: "Read the NEWS settings from this file instead. Turns NEWS on."},
+  {flag: "--applid", arg: "NAME", def: "SNAHOST", adv: "text", help: "The demo application's name."},
+
+  {group: "SSH and other programs", when: "ssh"},
+  {flag: "--ssh-dest", arg: "USER@HOST", def: "asks", adv: "text", help: "Always connect here instead of asking."},
+  {flag: "--ssh-applid", arg: "NAME", def: "SSH", adv: "text", help: "The gateway's application name."},
+  {flag: "--term-cmd", arg: "COMMAND", def: "ssh {dest}", adv: "text", help: "Run this instead of ssh: \"ssh -t {dest} claude\" for Claude Code, or \"zsh -l\" for a shell on this Mac."},
+  {flag: "--term-type", arg: "TERM", def: "xterm-256color", adv: "text", help: "TERM for the program."},
+  {flag: "--term-flow", arg: "MODE", def: "lock", adv: ["lock", "free"], help: "lock writes only while holding the direction; free also writes while the keyboard is unlocked (OS/2 1.3 CM refuses that)."},
+  {flag: "--term-hold", arg: "SECONDS", def: "0", adv: "text", help: "Give the keyboard back after this long, even while output is still coming. 0 means never."},
+  {flag: "--term-ge", arg: "MODE", def: "auto", adv: ["auto", "on", "off"], help: "Draw boxes with the 3270 APL characters. auto uses them if the terminal says it has them."},
+
+  {group: "IND$FILE file transfer", when: "ssh"},
+  {flag: "--xfer-mode", arg: "MODE", def: "dft", adv: ["dft", "cut"], help: "dft uses structured fields (OS/2 1.3 CM); cut uses screens."},
+  {flag: "--xfer-msg-close", arg: "MODE", def: "auto", adv: ["auto", "nocd", "cd", "skip"], help: "How the final message ends: nocd for OS/2 1.3 CM, skip for IBM PCOMM, cd waits for the PC. auto picks."},
+  {flag: "--xfer-delay", arg: "SECONDS", def: "0.2", adv: "text", help: "Wait this long before answering the PC's command."},
+  {flag: "--xfer-write", arg: "MODE", def: "erase", adv: ["erase", "write"], help: "Send each frame as an Erase/Write or a plain Write."},
+  {flag: "--xfer-pad", arg: "N", def: "0", adv: "text", help: "Pad short frames with nulls to N positions."},
+  {flag: "--xfer-eb", def: "off", adv: "bool", help: "End the SNA bracket after each frame."},
+  {flag: "--xfer-no-query", def: "off", adv: "bool", help: "Skip the query that real hosts send before the first frame."},
+
+  {group: "Watching it"},
+  {flag: "--console", arg: "[PORT]", def: "off; port 3270", help: "The operator console web page, on this Mac only."},
+  {flag: "--console-reveal", def: "off", help: "Show full MACs, IPs and user@host on the console."},
+  {flag: "-v, --verbose", def: "off", help: "-v adds an SNA trace; -vv also logs every LLC frame."},
+  {flag: "--log", arg: "FILE", def: "none", help: "Also write the log to this file."},
+  {flag: "--screens", def: "off", adv: "bool", help: "Print each screen sent, as text."},
+  {flag: "--version", def: "", help: "Print the version and exit."},
+  {flag: "-h, --help", def: "", help: "Print snahost's own help and exit."},
+];
+{ let g; for (const o of OPTIONS) if (o.group) g = o; else { o.in = g.group; o.when = o.when || g.when; } }
+const FLAGS = OPTIONS.filter(o => o.flag), ADV = FLAGS.filter(o => o.adv);
+
+const BLANK = {tn: false, tnBind: "", tnPort: "2323", tnChannel: false,
+  sna: false, snaIf: "en5", cm: "4000ECA20080", uss: true, screen: "auto",
+  news: false, chat: false, ssh: false,
+  con: false, conPort: "3270", reveal: false, v: "0", log: ""};
+for (const o of ADV) BLANK[o.flag] = o.adv === "bool" ? false : Array.isArray(o.adv) ? o.def : "";
+
+const APPS = {news: true, chat: true, ssh: true};
+const PRESETS = [
+  ["Just this Mac", "c3270 here, all the apps", {tn: true, ...APPS}],
+  ["This Mac + console", "The same, with the web page", {tn: true, ...APPS, con: true}],
+  ["Network on en5", "All the apps", {tn: true, tnBind: "en5", ...APPS}],
+  ["Network on en6", "NEWS only", {tn: true, tnBind: "en6", news: true}],
+  ["Pico kiosk + this Mac", "NEWS on every network", {tn: true, tnBind: "0.0.0.0", news: true}],
+  ["PS/2 on en5", "Real SNA, all the apps", {sna: true, ...APPS}],
+  ["PS/2 + en5 + console", "SNA and TCP, all the apps", {sna: true, tn: true, tnBind: "en5", ...APPS, con: true}],
+  ["OS/2 TCP/IP tn3270", "Port 23 on en6, NEWS only", {tn: true, tnBind: "en6", tnPort: "23", tnChannel: true, news: true}],
+];
+
+/* ---- the commands ---- */
+const quote = s => /^[\w@%+=:,.\/~-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'";
+const isPort = s => /^\d{1,5}$/.test(s) && +s >= 1 && +s <= 65535;
+const isIface = s => /^[a-z]+[0-9]+$/.test(s);
+const num = s => /^\d+(\.\d+)?$/.test(s), int = s => /^\d+$/.test(s);
+const CHECKS = {
+  tnPort: [isPort, "The TN3270 port must be a number from 1 to 65535."],
+  conPort: [isPort, "The console port must be a number from 1 to 65535."],
+  tnBind: [s => !s || isIface(s) || /^[\w.:-]+$/.test(s) && !s.startsWith("-"), "“Reachable from” must be a port name such as en5, or an address."],
+  snaIf: [isIface, "The Ethernet port must be a name such as en5."],
+  cm: [s => !s || /^[0-9a-f]{12}$/i.test(s.replace(/[:.-]/g, "")), "The host address must be 12 hex digits."],
+  screen: [s => {
+    if (/^auto$/i.test(s)) return true;
+    const [, r, c] = /^(\d+)x(\d+)$/i.exec(s) || [];
+    return r >= 24 && c >= 80 && r <= 255 && c <= 255 && r * c <= 0x3fff;
+  }, "The screen size must be auto or ROWSxCOLS, at least 24x80, e.g. 43x80."],
+  "--lu": [s => !s || /^[0-9a-f]{1,2}(,[0-9a-f]{1,2})*$/i.test(s), "--lu must be hex numbers with commas, e.g. 2,3,4."],
+  "--sap": [s => !s || /^[0-9a-f]{1,2}$/i.test(s), "--sap must be one or two hex digits."],
+  "--plu-addr": [s => !s || /^[0-9a-f]{1,2}$/i.test(s), "--plu-addr must be one or two hex digits."],
+  "--window": [s => !s || int(s), "--window must be a whole number."],
+  "--xfer-pad": [s => !s || int(s), "--xfer-pad must be a whole number."],
+  "--reactlu": [s => !s || num(s), "--reactlu must be a number of seconds."],
+  "--term-hold": [s => !s || num(s), "--term-hold must be a number of seconds."],
+  "--xfer-delay": [s => !s || num(s), "--xfer-delay must be a number of seconds."],
+};
+const OWNER = {tnPort: "tn", tnBind: "tn", conPort: "con", snaIf: "sna", cm: "sna", screen: "sna"};
+for (const o of ADV) if (o.when) OWNER[o.flag] = o.when;
+
+function problems(s) {
+  const bad = {};
+  for (const [k, [ok, msg]] of Object.entries(CHECKS))
+    if ((!OWNER[k] || s[OWNER[k]]) && !ok(s[k])) bad[k] = msg;
+  return bad;
+}
+
+const lowPort = s => (s.tn && +s.tnPort < 1024) || (s.con && +s.conPort < 1024);
+
+function build(s) {
+  const a = [];
+  if (s.sna) {
+    a.push("-i " + s.snaIf);
+    if (s.cm) a.push("--cm-address " + s.cm.replace(/[:.-]/g, "").toUpperCase());
+    if (s.uss) a.push("--uss");
+    if (s.screen !== "24x80") a.push("--screen " + s.screen.toLowerCase());
+  }
+  if (s.tn) {
+    a.push("--tn3270" + (+s.tnPort === 2323 ? "" : " " + +s.tnPort));
+    if (s.tnBind && s.tnBind !== "127.0.0.1") a.push("--tn3270-bind " + s.tnBind);
+    if (s.tnChannel) a.push("--tn3270-channel");
+  }
+  for (const k of ["news", "chat", "ssh"]) if (s[k]) a.push("--" + k);
+  if (s.con) {
+    a.push("--console" + (+s.conPort === 3270 ? "" : " " + +s.conPort));
+    if (s.reveal) a.push("--console-reveal");
+  }
+  for (const o of ADV) {
+    const v = s[o.flag];
+    if (!v || v === o.def || (o.when && !s[o.when])) continue;
+    a.push(v === true ? o.flag : o.flag + " " + quote(v));
+  }
+  if (s.v !== "0") a.push(s.v === "2" ? "-vv" : "-v");
+  if (s.log) a.push("--log " + quote(s.log));
+  const sudo = s.sna || lowPort(s)
+    ? "sudo " + (s.ssh ? "--preserve-env=SSH_AUTH_SOCK " : "") : "";
+  return sudo + "python3 -m snahost " + a.join(" ");
+}
+
+function client(s) {
+  const local = !s.tnBind || s.tnBind === "0.0.0.0" || s.tnBind === "::";
+  const host = local ? "localhost" : isIface(s.tnBind)
+    ? "$(ipconfig getifaddr " + s.tnBind + ")" : s.tnBind;
+  const size = s.size === "auto" ? "-oversize auto " : s.size === "4" ? "" : "-model " + s.size + " ";
+  const to = host + ":" + +s.tnPort;
+  return "c3270 " + size + (host[0] === "$" ? '"' + to + '"' : to);
+}
+
+/* The snahost folder: this file is in its tools folder. */
+const folder = (() => {
+  if (location.protocol !== "file:") return "";
+  const p = decodeURIComponent(location.pathname).replace(/\/tools\/[^/]*$/, "");
+  const home = p.match(/^\/Users\/[^/]+/);
+  const rest = home ? p.slice(home[0].length) : p;
+  return (home ? "~" : "") + rest.replace(/[^\w@%+=:,.\/~-]/g, "\\$&");
+})();
+const cd = folder ? "cd " + folder + " && " : "";
+
+/* ---- the page ---- */
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props))
+    k in e ? e[k] = v : e.setAttribute(k, v);
+  e.append(...kids);
+  return e;
+};
+/* text with `code` in it */
+const rich = t => t.split("`").map((x, i) => i % 2 ? el("code", {textContent: x}) : x);
+const hint = t => el("p", {className: "hint"}, ...rich(t));
+const note = t => el("div", {className: "note"}, ...rich(t));
+
+async function copy(text, btn) {
+  let ok = true;
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const t = el("textarea", {value: text});
+    document.body.append(t); t.select();
+    ok = document.execCommand("copy"); t.remove();
+  }
+  btn.textContent = ok ? "Copied" : "Failed";
+  setTimeout(() => btn.textContent = "Copy", 1200);
+}
+const cmd = text => {
+  const b = el("button", {className: "copy", textContent: "Copy"});
+  b.setAttribute("aria-label", "Copy: " + text);
+  b.onclick = () => copy(text, b);
+  // a span per word, so that a line never breaks inside an option
+  const words = text.split(" ").flatMap((w, i) => [i ? " " : "", el("span", {textContent: w})]);
+  return el("div", {className: "cmd"}, el("code", {}, ...words), b);
+};
+
+const STORE = "snahost-launcher";
+let state = {...BLANK, ...PRESETS[0][2], size: "4"};
+try {
+  const old = JSON.parse(localStorage.getItem(STORE)) || {};
+  for (const k in state) if (typeof old[k] === typeof state[k]) state[k] = old[k];
+} catch {}
+
+for (const [name, sub, set] of PRESETS)
+  $("presets").append(el("button", {onclick: () => {
+    state = {...BLANK, ...set, size: state.size}; show();
+  }}, el("b", {textContent: name}), el("span", {textContent: sub})));
+
+for (const g of [...new Set(ADV.map(o => o.in))]) {
+  const d = el("details", {}, el("summary", {textContent: g}));
+  for (const o of ADV.filter(o => o.in === g)) {
+    const id = "x" + o.flag, row = el("div", {className: "adv"});
+    if (o.adv === "bool") {
+      const c = el("input", {type: "checkbox"}); c.dataset.k = o.flag;
+      row.append(el("label", {className: "check"}, c, el("span", {},
+        el("code", {textContent: o.flag}), el("small", {textContent: o.help}))));
+    } else {
+      const c = Array.isArray(o.adv)
+        ? el("select", {id}, ...o.adv.map(v => el("option", {value: v, textContent: v})))
+        : el("input", {type: "text", id, placeholder: o.def});
+      c.dataset.k = o.flag;
+      const l = el("label", {className: "name"}, el("code", {textContent: o.flag}));
+      l.htmlFor = id;
+      row.append(el("div", {className: "row"}, l, c), hint(o.help));
+    }
+    d.append(row);
+  }
+  $("adv").append(d);
+}
+
+for (const o of OPTIONS) {
+  const tr = o.group
+    ? el("tr", {className: "group"}, el("td", {colSpan: 3, textContent: o.group}))
+    : el("tr", {}, el("td", {}, el("code", {textContent: o.flag + (o.arg ? " " + o.arg : "")})),
+         el("td", {textContent: o.help}), el("td", {}, el("code", {textContent: o.def})));
+  o.tr = tr;
+  $("table").append(tr);
+}
+$("find").oninput = () => {
+  const q = $("find").value.trim().toLowerCase(), groups = new Set();
+  for (const o of FLAGS) {
+    const hit = (o.flag + " " + o.help + " " + o.in).toLowerCase().includes(q);
+    o.tr.hidden = !hit;
+    if (hit) groups.add(o.in);
+  }
+  for (const o of OPTIONS) if (o.group) o.tr.hidden = !groups.has(o.group);
+};
+
+function show() {
+  const s = state, bad = problems(s), any = s.tn || s.sna;
+  const ok = any && !Object.keys(bad).length;
+  const full = ok ? build(s) : "";
+
+  for (const e of document.querySelectorAll("[data-k]")) {
+    const v = s[e.dataset.k];
+    if (e.type === "checkbox") e.checked = v;
+    else {
+      if (e.value !== v) e.value = v;
+      e.setAttribute("aria-invalid", e.dataset.k in bad);
+    }
+  }
+  for (const e of document.querySelectorAll("[data-set]"))
+    e.setAttribute("aria-pressed", s[e.dataset.set] === e.dataset.v);
+  for (const e of document.querySelectorAll("[data-if]")) e.hidden = !s[e.dataset.if];
+  [...$("presets").children].forEach((b, i) =>
+    b.setAttribute("aria-pressed", ok && full === build({...BLANK, ...PRESETS[i][2]})));
+
+  // 1. start
+  $("o-start").replaceChildren(...(ok ? [cmd(cd + full)] : []));
+  const notes = Object.values(bad);
+  if (!any) notes.push("Pick who connects: 3270 emulators, a PS/2, or both.");
+  if (ok) {
+    const open = s.tn && s.tnBind && !/^(127\.|localhost$|::1$)/.test(s.tnBind);
+    if (open && s.ssh)
+      notes.push("There is no password. Anyone who can reach port " + +s.tnPort +
+                 " can use SSH with your keys. Turn SSH off on a network you don't trust.");
+    const lost = ADV.filter(o => o.when && !s[o.when] && s[o.flag] && s[o.flag] !== o.def);
+    if (lost.length)
+      notes.push("Left out, because the part they belong to is off: " +
+                 lost.map(o => "`" + o.flag + "`").join(", ") + ".");
+  }
+  $("o-stop").hidden = !ok;
+  $("o-notes").replaceChildren(...notes.map(note));
+  if (ok && !cd)
+    $("o-start").append(hint("Run it in the snahost folder."));
+
+  // 2. connect
+  $("s-client").hidden = !(ok && s.tn);
+  if (ok && s.tn) {
+    const out = [cmd(client(s))];
+    if (s.size !== "2")
+      out.push(hint("In a new terminal window. Make the window big first: if the screen doesn't fit, c3270 drops to a smaller one."));
+    else out.push(hint("In a new terminal window."));
+    if (s.tnBind && isIface(s.tnBind)) {
+      out.push(hint("`localhost` won't work here, because snahost listens only on " + s.tnBind +
+                    ". From another computer, use this Mac's address and port " + +s.tnPort + ":"),
+               cmd("ipconfig getifaddr " + s.tnBind));
+    } else if (s.tnBind === "0.0.0.0")
+      out.push(hint("From another computer, use this Mac's address on that network and port " + +s.tnPort + ", e.g. for en5:"),
+               cmd("ipconfig getifaddr en5"));
+    if (s.tnBind && s.news)
+      out.push(hint("The Pico kiosk connects to the `KIOSK_HOST` address built into it. If this Mac's address has changed, change it in `kiosk_config.h` and flash the Pico again."));
+    $("o-client").replaceChildren(...out);
+  }
+
+  // 3. log on
+  const demo = (s["--applid"] || "SNAHOST").toUpperCase(), logon = [];
+  if (ok) {
+    if (s.news) logon.push(cmd("LOGON APPLID(NEWS)"));
+    if (s.chat) logon.push(cmd("LOGON APPLID(CHAT)"));
+    if (s.ssh) logon.push(cmd("LOGON APPLID(" + (s["--ssh-applid"] || "SSH").toUpperCase() + ")" +
+                              (s["--ssh-dest"] || s["--term-cmd"] && !s["--term-cmd"].includes("{dest}") ? "" : " DATA(user@host)")));
+    logon.push(cmd("LOGON APPLID(" + demo + ")"));
+    logon.push(hint("Type one of these at the logon screen. `LOGOFF` disconnects."));
+    if (s.sna && !s.uss) logon.push(hint("The PS/2 gets no logon screen: it goes straight to " + demo + "."));
+  }
+  $("o-logon").parentElement.hidden = !ok;
+  $("o-logon").replaceChildren(...logon);
+
+  // 4. console
+  $("s-con").hidden = !(ok && s.con);
+  const url = "http://127.0.0.1:" + +s.conPort + "/";
+  $("o-con").replaceChildren(cmd("open " + url),
+    el("p", {className: "hint"}, "or click ", el("a", {href: url, target: "_blank", rel: "noopener", textContent: url})));
+  let n = 0;
+  for (const h of document.querySelectorAll(".out section:not([hidden]) h2"))
+    h.firstChild.textContent = ++n + ". " + h.firstChild.textContent.trim().replace(/^\d+\. /, "") + " ";
+
+  for (const o of FLAGS) {
+    const short = o.flag === "-v, --verbose" ? / -vv?( |$)/ : o.flag[1] !== "-"
+      ? new RegExp(" " + o.flag.slice(0, 2) + "( |$)") : new RegExp(" " + o.flag + "( |$)");
+    o.tr.classList.toggle("used", short.test(full));
+  }
+  try { localStorage.setItem(STORE, JSON.stringify(s)); } catch {}
+}
+
+document.addEventListener("input", e => {
+  const k = e.target.dataset.k;
+  if (!k) return;
+  state[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value.trim();
+  show();
+});
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-set]");
+  if (b) { state[b.dataset.set] = b.dataset.v; show(); }
+});
+function tab(which) {
+  for (const t of ["build", "all"]) {
+    $(t).hidden = t !== which;
+    $("tab-" + t).setAttribute("aria-selected", t === which);
+  }
+}
+$("tab-build").onclick = () => tab("build");
+$("tab-all").onclick = () => tab("all");
+tab("build");
+show();
+</script>
+</body>
+</html>

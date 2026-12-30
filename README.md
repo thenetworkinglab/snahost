@@ -151,6 +151,16 @@ and logs `*** ... is talking to ... ***` for the one it actually uses.
 OS/2 1.3 EE reverses per byte, so `4000ECA20080` arrives at
 `02:00:37:45:00:01`. `--mac` sets one explicit address instead.
 
+There are a lot of options, so [tools/launcher.html](tools/launcher.html)
+builds the command for you. Open it in a browser and pick a ready-made
+setup, or tick what you want; it gives the command to start snahost, the
+c3270 command to connect, and what to type to log on, each with a Copy
+button. It also lists every option.
+
+```bash
+open tools/launcher.html
+```
+
 Other options:
 - `--uss` shows a VTAM-style logon message; without it, the terminal is
   bound to SNAHOST straight away.
@@ -996,11 +1006,13 @@ Learned on the first night with a PS/2 Model 70, in this order:
 | `snahost/tn3270.py` | the TN3270 server: Telnet negotiation, records, the USS screen |
 | `examples/cisco-2511-sdlc-dlsw.cfg` | the working Cisco 2511 configuration for SDLC to snahost over DLSw+ |
 | `tools/sdlcprob.bas` | QBasic line probe for the Multiprotocol Adapter/A (clocks, data, modem signals) |
+| `tools/launcher.html` | builds the command line: open it in a browser |
 | `tests/test_loopback.py` | a simulated PS/2 that exercises the whole stack |
 | `tests/test_term.py` | the emulator, the colour mapping, and gateway sessions |
 | `tests/test_console.py` | the console: masking, the screen mirror, published state, the server |
 | `tests/test_news.py` | NEWS: feed parsing, the service with fake fetches, the screens |
 | `tests/test_chat.py` | CHAT: the room, a PS/2 over SNA, two TN3270 emulators |
+| `tests/test_launcher.py` | the launcher page lists every option |
 | `tests/test_tn3270.py` | TN3270 with a scripted client over a real socket |
 
 ## License
