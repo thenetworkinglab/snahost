@@ -783,6 +783,20 @@ class LiveScreenTests(ScreenTests):
         self.assertTrue(rig.pc.host_may_send)
         self.assertEqual(rig.pc.violations, [])
 
+    def test_headlines_only_never_types_a_story(self):
+        display = newsfeed.headlines_only({"display": quick(
+            rotation=["dash", "wire", "clock"])})["display"]
+        rig, app = self.live_rig(**display)
+        scenes = set()
+        for _ in range(200):
+            rig.advance(0.25)
+            scenes.add(app.scene)
+        self.assertEqual(scenes, {"dash", "clock"})
+        self.assertEqual(rig.pc.violations, [])
+        for rot in (["wire"], [], None):            # nothing else left
+            cfg = newsfeed.headlines_only({"display": {"rotation": rot}})
+            self.assertEqual(cfg["display"]["rotation"], ["dash"])
+
     def test_the_wire_prefers_full_stories(self):
         rig, app = self.live_rig(rotation=["wire"])
         app.recent = []

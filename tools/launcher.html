@@ -185,6 +185,10 @@ tr.group td { font-weight: 700; padding-top: 18px; }
         <h2>Applications</h2>
         <label class="check"><input type="checkbox" data-k="news">
           <span><span class="head">NEWS</span> <small>Weather, markets and headlines</small></span></label>
+        <div class="sub" data-if="news">
+          <label class="check"><input type="checkbox" data-k="headlines">
+            <span>Headlines only <small>Leaves out the screen that types out one story at a time</small></span></label>
+        </div>
         <label class="check"><input type="checkbox" data-k="chat">
           <span><span class="head">CHAT</span> <small>One chat room for every terminal</small></span></label>
         <label class="check"><input type="checkbox" data-k="ssh">
@@ -289,6 +293,7 @@ const OPTIONS = [
 
   {group: "Applications"},
   {flag: "--news", def: "off", help: "NEWS: weather, markets and headlines. Settings are in ~/.config/snahost/news.json."},
+  {flag: "--news-headlines", def: "off", help: "NEWS without the screen that types out one story at a time: just the headlines and the clock. Turns NEWS on."},
   {flag: "--chat", def: "off", help: "CHAT: one chat room for every terminal, kept in memory only."},
   {flag: "--ssh", def: "off", help: "SSH: runs ssh to another machine on the 3270 screen."},
   {flag: "--news-config", arg: "FILE", def: "~/.config/ snahost/news.json", adv: "text", when: "news", help: "Read the NEWS settings from this file instead. Turns NEWS on."},
@@ -326,7 +331,7 @@ const FLAGS = OPTIONS.filter(o => o.flag), ADV = FLAGS.filter(o => o.adv);
 
 const BLANK = {tn: false, tnBind: "", tnPort: "2323", tnChannel: false,
   sna: false, snaIf: "en5", cm: "4000ECA20080", uss: true, screen: "auto",
-  news: false, chat: false, ssh: false,
+  news: false, headlines: false, chat: false, ssh: false,
   con: false, conPort: "3270", reveal: false, v: "0", log: ""};
 for (const o of ADV) BLANK[o.flag] = o.adv === "bool" ? false : Array.isArray(o.adv) ? o.def : "";
 
@@ -393,6 +398,7 @@ function build(s) {
     if (s.tnChannel) a.push("--tn3270-channel");
   }
   for (const k of ["news", "chat", "ssh"]) if (s[k]) a.push("--" + k);
+  if (s.news && s.headlines) a.push("--news-headlines");
   if (s.con) {
     a.push("--console" + (+s.conPort === 3270 ? "" : " " + +s.conPort));
     if (s.reveal) a.push("--console-reveal");

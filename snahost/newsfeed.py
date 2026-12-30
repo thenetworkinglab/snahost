@@ -576,6 +576,15 @@ def load_config(path: Optional[str] = None) -> dict:
     return cfg
 
 
+def headlines_only(cfg: dict) -> dict:
+    """--news-headlines: the settings with the wire, which types out one
+    story at a time, taken out of LIVE mode's rotation."""
+    show = cfg["display"]
+    show["rotation"] = [x for x in show.get("rotation") or []
+                        if x != "wire"] or ["dash"]
+    return cfg
+
+
 class NewsService:
     """Fetches each kind of data on its own schedule in one background
     thread.  `version` goes up whenever anything new arrives; the screens

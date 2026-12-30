@@ -175,6 +175,9 @@ def main(argv=None) -> int:
                    help="offer the CHAT application: one chat room for every "
                    "terminal, LOGON APPLID(CHAT) or LOGON APPLID(CHAT) "
                    "DATA(name); kept in memory only")
+    p.add_argument("--news-headlines", action="store_true",
+                   help="NEWS without the screen that types out one story at "
+                   "a time: just the headlines and the clock")
     p.add_argument("--news-config", metavar="FILE",
                    help="read the NEWS settings from FILE instead")
     p.add_argument("--tn3270", nargs="?", type=int, const=2323,
@@ -263,9 +266,12 @@ def main(argv=None) -> int:
             cfg.term.command = TermConfig.parse_command(a.term_cmd)
         cfg.term_applid = a.ssh_applid.upper()
     news = None
-    if a.news or a.news_config:
-        from .newsfeed import NewsService, load_config
-        news = NewsService(load_config(a.news_config))
+    if a.news or a.news_config or a.news_headlines:
+        from .newsfeed import NewsService, headlines_only, load_config
+        news_cfg = load_config(a.news_config)
+        if a.news_headlines:
+            headlines_only(news_cfg)
+        news = NewsService(news_cfg)
         cfg.news = news
     if a.chat:
         from .chatapp import ChatRoom

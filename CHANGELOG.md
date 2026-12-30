@@ -7,6 +7,8 @@ based: `YYYY.MM.DD-N`, where `N` counts the releases made that day.
 
 ### Added
 
+- **`--news-headlines`**: NEWS without the WIRE, the screen that types
+  out one story at a time.
 - **A launcher page**, `tools/launcher.html`: pick a ready-made setup or
   tick options, and copy the commands to start snahost, connect c3270 and
   log on. It lists every option too, and works without a server.

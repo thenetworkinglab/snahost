@@ -382,6 +382,9 @@ home of the IBM mainframe:
 }
 ```
 
+`--news-headlines` leaves out the WIRE, so LIVE shows only the headlines
+and the clock. A story still opens when you type its number.
+
 LIVE mode's settings go in `"display"`; these are the defaults. A
 `"rotation"` of just `["dash"]` keeps the dashboard up (moving the boxes
 every `"dash_secs"`), `"crawl_cps": 0` stops the crawl, `"orbit": false`
