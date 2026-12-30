@@ -18,6 +18,23 @@ from snahost.newsapp import TITLE, NewsApp, spark             # noqa: E402
 from snahost.sna import PIU, RH, TH                           # noqa: E402
 from test_loopback import SAMPLE_QUERY_REPLY, Rig             # noqa: E402
 
+
+def setUpModule():
+    """Always UTC: a story's time on screen ("21:00" today, else "28 NOV")
+    depends on the time zone, and so does the room left for its title."""
+    old = os.environ.get("TZ")
+
+    def restore():
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
+        time.tzset()
+    unittest.addModuleCleanup(restore)
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+
+
 RSS = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>
 <item><title><![CDATA[Caf\xc3\xa9 \xe2\x80\x9cnews\xe2\x80\x9d &amp; more \xf0\x9f\x9a\x80]]></title>
 <description><![CDATA[<p>First <b>para</b>.</p><p>Second &mdash; part.</p>]]></description>
