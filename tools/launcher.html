@@ -413,7 +413,8 @@ function client(s) {
   const local = !s.tnBind || s.tnBind === "0.0.0.0" || s.tnBind === "::";
   const host = local ? "localhost" : isIface(s.tnBind)
     ? "$(ipconfig getifaddr " + s.tnBind + ")" : s.tnBind;
-  const size = s.size === "auto" ? "-oversize auto " : s.size === "4" ? "" : "-model " + s.size + " ";
+  // the window must hold at least the model's own size: 2 is the smallest
+  const size = s.size === "auto" ? "-model 2 -oversize auto " : s.size === "4" ? "" : "-model " + s.size + " ";
   const to = host + ":" + +s.tnPort;
   return "c3270 " + size + (host[0] === "$" ? '"' + to + '"' : to);
 }
